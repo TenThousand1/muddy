@@ -90,7 +90,7 @@ which is what most MUD servers expect.
 
 **Date:** 2026-12-01
 
-**Decision:** TERMINAL-TYPE answers cycle through `MUDFORGE`, `ANSI`,
+**Decision:** TERMINAL-TYPE answers cycle through `MUDDY`, `ANSI`,
 `MTTS 269`, repeat the last entry once to mark the end (RFC 1091), then start
 over.
 
@@ -172,7 +172,7 @@ dim, inverse and hidden.
 **Why:** Changing the palette (or the bold-as-bright option) recolors the
 whole scrollback instantly, and stored lines stay small.
 
-**Default palette:** "MUDforge", the standard ANSI hues brightened for a
+**Default palette:** "Muddy", the standard ANSI hues brightened for a
 dark background (xterm's blue is hard to read on black). "xterm" is available
 in the View menu.
 
@@ -348,6 +348,25 @@ scripts in Phase 6.
 panels, search). The app owns the settings and a list of sessions; every
 session is polled every frame, so background tabs keep receiving, running
 triggers and logging. NAWS size changes are sent to all sessions.
+
+---
+
+## D21. The client is called Muddy
+
+**Date:** 2026-12-01
+
+**Decision:** The project is named **Muddy** everywhere: crate and binary
+`muddy`, window title, GitHub repository `TenThousand1/muddy`, the client name
+sent to servers (terminal type `MUDDY`, GMCP `Core.Hello`, MXP `VERSION`), the
+settings folder (`%APPDATA%\Muddy`, `~/.config/muddy`, override
+`MUDDY_CONFIG_DIR`) and all documentation. The spec's original working name
+is no longer used anywhere in the source tree.
+
+**Consequence:** Settings saved by v0.5.4 and earlier live in the old folder
+and are not read automatically; move `settings.toml` (and `logs/`) into the
+new folder to keep them. Git history and the annotations of tags up to
+`v0.5.4` keep the old name, since rewriting published history would break
+existing clones.
 
 ---
 

@@ -1,4 +1,4 @@
-# MUDforge
+# Muddy
 
 A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
 
@@ -80,8 +80,8 @@ Set `RUST_LOG=debug` to see Telnet negotiation in the log.
 ### Settings, profiles, aliases and triggers
 
 Open **Settings** in the menu bar. Settings are saved automatically to
-`%APPDATA%\MUDforge\settings.toml` on Windows or
-`~/.config/mudforge/settings.toml` on Linux (set `MUDFORGE_CONFIG_DIR` to use
+`%APPDATA%\Muddy\settings.toml` on Windows or
+`~/.config/muddy/settings.toml` on Linux (set `MUDDY_CONFIG_DIR` to use
 another folder). The file is plain TOML and can be edited by hand. Session
 logs go to the `logs` folder next to it.
 

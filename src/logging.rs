@@ -21,7 +21,7 @@ impl SessionLog {
         let mut writer = BufWriter::new(File::create(&path)?);
         writeln!(
             writer,
-            "# MUDforge log for {name}, started {} UTC",
+            "# Muddy log for {name}, started {} UTC",
             timestamp_now()
         )?;
         writer.flush()?;
@@ -112,11 +112,11 @@ mod tests {
 
     #[test]
     fn writes_lines() {
-        let dir = std::env::temp_dir().join(format!("mudforge-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("muddy-log-{}", std::process::id()));
         let mut log = SessionLog::create(&dir, "test").unwrap();
         log.write_line("hello").unwrap();
         let text = std::fs::read_to_string(log.path()).unwrap();
-        assert!(text.starts_with("# MUDforge log for test"));
+        assert!(text.starts_with("# Muddy log for test"));
         assert!(text.ends_with("hello\n"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -98,9 +98,9 @@ mod tests {
 
     #[test]
     fn encodes_hello_and_supports() {
-        let hello = String::from_utf8(hello("MUDforge", "0.4.0").encode()).unwrap();
+        let hello = String::from_utf8(hello("Muddy", "0.4.0").encode()).unwrap();
         assert!(hello.starts_with("Core.Hello {"));
-        assert!(hello.contains(r#""client":"MUDforge""#));
+        assert!(hello.contains(r#""client":"Muddy""#));
         assert_eq!(
             supports_set(&["Char 1", "Room 1"]).encode(),
             br#"Core.Supports.Set ["Char 1","Room 1"]"#

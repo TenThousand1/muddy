@@ -1,4 +1,4 @@
-//! Headless compatibility probe: connects to a MUD with MUDforge's Telnet
+//! Headless compatibility probe: connects to a MUD with Muddy's Telnet
 //! session and terminal engine, answers protocol negotiation only (never logs
 //! in or sends commands), and prints what was negotiated plus the first
 //! screen of text.
@@ -11,9 +11,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use mudforge::telnet::commands::option_name;
-use mudforge::telnet::{SessionEvent, Side, TelnetConfig, TelnetSession};
-use mudforge::terminal::{Line, Terminal};
+use muddy::telnet::commands::option_name;
+use muddy::telnet::{SessionEvent, Side, TelnetConfig, TelnetSession};
+use muddy::terminal::{Line, Terminal};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

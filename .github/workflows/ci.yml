@@ -55,7 +55,7 @@ jobs:
             libgl1-mesa-dri xvfb
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --bin mudforge --example demo_server
+      - run: cargo build --release --locked --bin muddy --example demo_server
       - name: Launch the app under a virtual X display, connected to the demo server
         env:
           RUST_LOG: info
@@ -65,20 +65,20 @@ jobs:
           ./target/release/examples/demo_server 4000 > server.log 2>&1 &
           sleep 1
           set +e
-          timeout 15 xvfb-run -a -s "-screen 0 1280x800x24"             ./target/release/mudforge 127.0.0.1 4000 > launch.log 2>&1
+          timeout 15 xvfb-run -a -s "-screen 0 1280x800x24"             ./target/release/muddy 127.0.0.1 4000 > launch.log 2>&1
           code=$?
           set -e
           echo "--- client log"; cat launch.log
           echo "--- demo server log"; cat server.log
           # 124 = still running when timeout stopped it, i.e. it started and stayed up.
           if [ "$code" -ne 124 ]; then
-            echo "::error::mudforge exited early with code $code"
+            echo "::error::muddy exited early with code $code"
             exit 1
           fi
-          grep -q "client terminal type: MUDFORGE" server.log             || { echo "::error::client did not complete TTYPE negotiation"; exit 1; }
+          grep -q "client terminal type: MUDDY" server.log             || { echo "::error::client did not complete TTYPE negotiation"; exit 1; }
           grep -q "client window size:" server.log             || { echo "::error::client did not send NAWS"; exit 1; }
           grep -q "mccp: compression started" server.log || { echo "::error::client did not accept MCCP2"; exit 1; }
           grep -q "client GMCP: Core.Hello" server.log || { echo "::error::client did not send GMCP Core.Hello"; exit 1; }
           grep -q "client MSDP: REPORT" server.log || { echo "::error::client did not REPORT MSDP variables"; exit 1; }
           grep -q "client CHARSET reply:" server.log || { echo "::error::client did not answer CHARSET"; exit 1; }
-          echo "mudforge ran under X11 and negotiated with the demo server."
+          echo "muddy ran under X11 and negotiated with the demo server."

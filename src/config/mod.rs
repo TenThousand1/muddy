@@ -1,10 +1,10 @@
 //! User settings, stored as TOML.
 //!
-//! Location (override with the `MUDFORGE_CONFIG_DIR` environment variable):
+//! Location (override with the `MUDDY_CONFIG_DIR` environment variable):
 //!
-//! * Windows: `%APPDATA%\MUDforge\settings.toml`
-//! * Linux: `$XDG_CONFIG_HOME/mudforge/settings.toml`, else
-//!   `~/.config/mudforge/settings.toml`
+//! * Windows: `%APPDATA%\Muddy\settings.toml`
+//! * Linux: `$XDG_CONFIG_HOME/muddy/settings.toml`, else
+//!   `~/.config/muddy/settings.toml`
 //!
 //! Session logs go to a `logs` folder next to it. Unknown or missing fields
 //! fall back to defaults, so older and newer files both load. A file that
@@ -30,7 +30,7 @@ pub const SETTINGS_FILE: &str = "settings.toml";
 #[serde(default)]
 pub struct Appearance {
     pub font_size: f32,
-    /// Palette preset name, e.g. "MUDforge" or "xterm".
+    /// Palette preset name, e.g. "Muddy" or "xterm".
     pub palette: String,
     pub bold_is_bright: bool,
     pub encoding: Encoding,
@@ -42,7 +42,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             font_size: 14.0,
-            palette: "MUDforge".into(),
+            palette: "Muddy".into(),
             bold_is_bright: true,
             encoding: Encoding::Auto,
             show_side_panel: true,
@@ -183,15 +183,15 @@ pub fn config_dir() -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    if let Some(dir) = env("MUDFORGE_CONFIG_DIR") {
+    if let Some(dir) = env("MUDDY_CONFIG_DIR") {
         return Some(dir);
     }
     if cfg!(windows) {
-        env("APPDATA").map(|dir| dir.join("MUDforge"))
+        env("APPDATA").map(|dir| dir.join("Muddy"))
     } else {
         env("XDG_CONFIG_HOME")
             .or_else(|| env("HOME").map(|home| home.join(".config")))
-            .map(|dir| dir.join("mudforge"))
+            .map(|dir| dir.join("muddy"))
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mudforge-test-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("muddy-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -257,7 +257,7 @@ mod tests {
         let loaded = Settings::load_from(&dir);
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(loaded.settings.appearance.font_size, 20.0);
-        assert_eq!(loaded.settings.appearance.palette, "MUDforge");
+        assert_eq!(loaded.settings.appearance.palette, "Muddy");
         assert_eq!(loaded.settings.profiles.len(), 1);
         assert_eq!(loaded.settings.profiles[0].port, 23);
         assert_eq!(loaded.settings.input, InputSettings::default());

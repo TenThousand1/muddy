@@ -1,8 +1,8 @@
 //! Fragmentation tests: the decoder and session must produce the same result
 //! no matter how the byte stream is split into TCP reads.
 
-use mudforge::telnet::commands::{DO, EOR, GA, IAC, NOP, SB, SE, WILL, WONT, option, ttype};
-use mudforge::telnet::{SessionEvent, TelnetDecoder, TelnetEvent, TelnetSession};
+use muddy::telnet::commands::{DO, EOR, GA, IAC, NOP, SB, SE, WILL, WONT, option, ttype};
+use muddy::telnet::{SessionEvent, TelnetDecoder, TelnetEvent, TelnetSession};
 
 /// A server stream exercising every construct the decoder understands.
 fn sample_stream() -> Vec<u8> {
@@ -144,12 +144,12 @@ fn session_handles_full_login_sequence() {
     expected_output.extend([IAC, DO, option::EOR]);
     expected_output.extend([IAC, DO, option::MCCP2]);
     expected_output.extend([IAC, SB, option::TTYPE, ttype::IS]);
-    expected_output.extend(b"MUDFORGE");
+    expected_output.extend(b"MUDDY");
     expected_output.extend([IAC, SE]);
     expected_output.extend([IAC, SB, option::TTYPE, ttype::IS]);
     expected_output.extend(b"ANSI");
     expected_output.extend([IAC, SE]);
-    expected_output.extend([IAC, mudforge::telnet::commands::DONT, option::ECHO]);
+    expected_output.extend([IAC, muddy::telnet::commands::DONT, option::ECHO]);
     assert_eq!(output, expected_output);
 
     let echo: Vec<_> = events

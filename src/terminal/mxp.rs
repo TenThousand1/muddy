@@ -587,7 +587,7 @@ mod tests {
         run(&mut s, "<VERSION><SUPPORT>");
         let replies = s.take_replies();
         assert_eq!(replies.len(), 2);
-        assert!(replies[0].starts_with("\x1b[1z<VERSION MXP=1.0 CLIENT=MUDforge"));
+        assert!(replies[0].starts_with("\x1b[1z<VERSION MXP=1.0 CLIENT=Muddy"));
         assert!(replies[1].contains("+SEND"));
     }
 

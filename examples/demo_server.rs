@@ -5,7 +5,7 @@
 //! cargo run --example demo_server -- 5000  # another port
 //! ```
 //!
-//! Connect MUDforge to `localhost` and the port. The server negotiates
+//! Connect Muddy to `localhost` and the port. The server negotiates
 //! TTYPE, NAWS, ECHO, EOR, CHARSET, MCCP2 (compresses everything after
 //! that), GMCP (Char.Vitals, Room.Info), MSDP, MSSP and MXP (clickable exits
 //! and items). It logs what the client negotiates.
@@ -236,7 +236,7 @@ impl Conn {
             MSSP => {
                 self.agreed.mssp = yes;
                 if yes {
-                    let mut payload = mssp_var("NAME", "MUDforge Demo");
+                    let mut payload = mssp_var("NAME", "Muddy Demo");
                     payload.extend(mssp_var("CODEBASE", "examples/demo_server.rs"));
                     payload.extend(mssp_var("PLAYERS", "1"));
                     self.sb(MSSP, &payload).await?;
@@ -452,7 +452,7 @@ async fn session(socket: TcpStream) -> std::io::Result<()> {
 }
 
 fn test_card() -> String {
-    let mut s = String::from("\n\x1b[1;33m=== MUDforge test card ===\x1b[0m\n\n");
+    let mut s = String::from("\n\x1b[1;33m=== Muddy test card ===\x1b[0m\n\n");
     s += "16 colors:  ";
     for i in 0..8 {
         s += &format!("\x1b[3{i}m#{i}\x1b[0m ");

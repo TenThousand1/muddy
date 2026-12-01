@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use mudforge::config::{Profile, Settings};
-use mudforge::terminal::{Encoding, Palette};
+use muddy::config::{Profile, Settings};
+use muddy::terminal::{Encoding, Palette};
 use session::{ConnectionState, Session};
 use settings_window::SettingsWindow;
 use terminal_view::{Highlights, LinkAction, TerminalView};
@@ -18,7 +18,7 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 const COMMAND_INPUT: &str = "command_input";
 const SEARCH_INPUT: &str = "search_input";
 
-pub struct MudForgeApp {
+pub struct MuddyApp {
     runtime: tokio::runtime::Handle,
     ctx: egui::Context,
     settings: Settings,
@@ -36,7 +36,7 @@ pub struct MudForgeApp {
     notice: Option<String>,
 }
 
-impl MudForgeApp {
+impl MuddyApp {
     /// `connect_to` (host, port) connects immediately, e.g. from the command line.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -603,7 +603,7 @@ fn protocol_badges(ui: &mut egui::Ui, session: &Session) {
     );
 }
 
-impl eframe::App for MudForgeApp {
+impl eframe::App for MuddyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let settings = self.settings.clone();
         for (index, session) in self.sessions.iter_mut().enumerate() {
@@ -673,7 +673,7 @@ impl eframe::App for MudForgeApp {
 
         self.settings_window.show(ctx, &mut self.settings);
         self.sync_settings();
-        let title = format!("MUDforge — {}", self.sessions[self.active].name);
+        let title = format!("Muddy — {}", self.sessions[self.active].name);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 

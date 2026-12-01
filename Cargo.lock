@@ -1761,8 +1761,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "mudforge"
-version = "0.5.4"
+name = "muddy"
+version = "0.5.5"
 dependencies = [
  "eframe",
  "miniz_oxide 0.8.9",

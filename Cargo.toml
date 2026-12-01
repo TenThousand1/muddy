@@ -1,18 +1,18 @@
 [package]
-name = "mudforge"
-version = "0.5.4"
+name = "muddy"
+version = "0.5.5"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "A cross-platform Rust Telnet and MUD client"
-repository = "https://github.com/TenThousand1/mudforge"
+repository = "https://github.com/TenThousand1/muddy"
 
 [lib]
-name = "mudforge"
+name = "muddy"
 path = "src/lib.rs"
 
 [[bin]]
-name = "mudforge"
+name = "muddy"
 path = "src/main.rs"
 
 [dependencies]

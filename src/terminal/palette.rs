@@ -21,17 +21,17 @@ pub struct Palette {
 
 impl Default for Palette {
     fn default() -> Self {
-        Self::mudforge()
+        Self::muddy()
     }
 }
 
 impl Palette {
     /// Built-in palettes by display name.
-    pub const PRESETS: [Preset; 2] = [("MUDforge", Palette::mudforge), ("xterm", Palette::xterm)];
+    pub const PRESETS: [Preset; 2] = [("Muddy", Palette::muddy), ("xterm", Palette::xterm)];
 
     /// The default: the usual ANSI hues, brightened where xterm's are hard
     /// to read on a dark background (blue especially).
-    pub fn mudforge() -> Self {
+    pub fn muddy() -> Self {
         Self {
             ansi: [
                 [46, 52, 54],

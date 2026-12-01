@@ -1,11 +1,12 @@
-# MUDforge — Project Handoff & Development Specification
+# Muddy — Project Handoff & Development Specification
 
 > Original specification written during the initial ChatGPT planning session and
-> imported unchanged on 2026-12-01. For the verified state of the code, see
+> imported on 2026-12-01. The only later change is the project name, which is
+> now Muddy (see DECISIONS D21). For the verified state of the code, see
 > [STATUS.md](STATUS.md); where they disagree, STATUS.md reflects what was
 > actually built and tested.
 
-**Project:** MUDforge (working name)
+**Project:** Muddy
 **Language:** Rust
 **Target platforms:** Windows and Linux
 **Application type:** Desktop Telnet / MUD client
@@ -50,7 +51,7 @@ These decisions have already been made and should not be revisited without a goo
 | Networking | Tokio |
 | Telnet implementation | Custom, from scratch |
 | Scripting | Deferred until later development |
-| Project name | MUDforge (working name) |
+| Project name | Muddy |
 
 The interface should retain the feel of a traditional text-based MUD client without being restricted to a plain terminal.
 
@@ -149,7 +150,7 @@ The network layer should be independent of the GUI.
 # 5. Proposed Project Structure
 
 ```text
-mudforge/
+muddy/
 │
 ├── Cargo.toml
 ├── Cargo.lock

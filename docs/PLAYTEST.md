@@ -1,6 +1,6 @@
 # Play-test checklist (v0.5.0)
 
-A checklist for testing MUDforge on real MUDs after logging in. Tick what
+A checklist for testing Muddy on real MUDs after logging in. Tick what
 works and note what doesn't. For anything odd, a session log (Session →
 Start logging) and a debug run help a lot:
 

@@ -1,8 +1,8 @@
 //! Terminal engine fragmentation tests and an end-to-end pipeline test:
 //! the rendered lines must not depend on how the bytes were split.
 
-use mudforge::telnet::{SessionEvent, TelnetSession};
-use mudforge::terminal::{Color, Line, LineKind, Terminal};
+use muddy::telnet::{SessionEvent, TelnetSession};
+use muddy::terminal::{Color, Line, LineKind, Terminal};
 
 /// Realistic MUD output: colors (16/256/truecolor), UTF-8, blank lines,
 /// tabs, an OSC title and a prompt without a newline.

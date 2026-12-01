@@ -1,4 +1,4 @@
-//! MUDforge core: protocol, terminal, networking, automation and settings.
+//! Muddy core: protocol, terminal, networking, automation and settings.
 //!
 //! Everything here is independent of the GUI so it can be tested on its own
 //! (see `tests/`). The desktop application lives in `main.rs` and `ui/`.

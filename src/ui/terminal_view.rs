@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
-use mudforge::terminal::{Color, Line, Link, Palette, Rgb, SearchMatch, Span, Terminal};
+use muddy::terminal::{Color, Line, Link, Palette, Rgb, SearchMatch, Span, Terminal};
 
 /// Search results to highlight, and an optional line to scroll to.
 #[derive(Default)]

@@ -36,7 +36,7 @@ use crate::protocols::mccp::Inflater;
 use crate::protocols::msdp;
 
 /// Name reported to servers (GMCP Core.Hello, MXP VERSION).
-pub const CLIENT_NAME: &str = "MUDforge";
+pub const CLIENT_NAME: &str = "Muddy";
 /// Version reported to servers.
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -82,14 +82,14 @@ pub struct TelnetConfig {
 impl Default for TelnetConfig {
     fn default() -> Self {
         Self {
-            terminal_types: vec!["MUDFORGE".into(), "ANSI".into(), mtts()],
+            terminal_types: vec!["MUDDY".into(), "ANSI".into(), mtts()],
             window_size: (80, 24),
             protocols: Protocols::default(),
         }
     }
 }
 
-/// The MUD Terminal Type Standard bit vector for what MUDforge supports.
+/// The MUD Terminal Type Standard bit vector for what Muddy supports.
 ///
 /// Bits: ANSI 1, VT100 2, UTF-8 4, 256 colors 8, mouse 16, OSC color 32,
 /// screen reader 64, proxy 128, truecolor 256, MNES 512, MSLP 1024, SSL 2048.
@@ -550,11 +550,11 @@ mod tests {
         assert_eq!(
             sent,
             vec![
-                ttype_is("MUDFORGE"),
+                ttype_is("MUDDY"),
                 ttype_is("ANSI"),
                 ttype_is("MTTS 269"),
                 ttype_is("MTTS 269"),
-                ttype_is("MUDFORGE"),
+                ttype_is("MUDDY"),
             ]
         );
     }
@@ -735,7 +735,7 @@ mod tests {
         s.receive(&[IAC, WILL, option::GMCP]);
         let output = String::from_utf8_lossy(&s.take_output()).into_owned();
         assert!(output.contains("Core.Hello {"));
-        assert!(output.contains(r#""client":"MUDforge""#));
+        assert!(output.contains(r#""client":"Muddy""#));
         assert!(output.contains(r#"Core.Supports.Set ["Char 1""#));
 
         let events = s.receive(&sb(option::GMCP, br#"Room.Info {"name":"Square"}"#));

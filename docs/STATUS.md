@@ -1,4 +1,4 @@
-# MUDforge — Status Report
+# Muddy — Status Report
 
 **Date:** 2026-12-01
 **Current version:** `v0.5.0` (Phase 5 client features)
@@ -13,12 +13,18 @@ report for the starter project (`v0.1.0`). The project specification lives in
 
 ## Progress since baseline
 
+### Renamed to Muddy (`v0.5.5`)
+
+The client, crate, binary, repository, settings folder and documentation are
+now named Muddy (DECISIONS D21). Settings from earlier versions must be moved
+to the new folder by hand.
+
 ### Phase 5 — client features (`v0.5.0`)
 
 Library (`src/config/`, `src/automation/`, `src/logging.rs`):
 
 - **Settings and profiles** saved as TOML in the platform config folder
-  (`%APPDATA%\MUDforge`, `~/.config/mudforge`; `MUDFORGE_CONFIG_DIR`
+  (`%APPDATA%\Muddy`, `~/.config/muddy`; `MUDDY_CONFIG_DIR`
   overrides). Missing fields take defaults; a file that fails to parse is
   moved to `settings.toml.broken` instead of being overwritten. Saved
   automatically about a second after any change, and on exit. Passwords are
@@ -45,7 +51,7 @@ picker and "Save as profile" in the connection bar, **Settings window**
 **scrollback search** (Ctrl+F, Enter/Shift+Enter, highlights, jumps to the
 match), **capture panels** in the side panel (trigger captures and GMCP
 `Comm.Channel.Text` → "Channels"), Session menu (new tab, logging, find,
-clear, close). `mudforge host port` uses a matching saved profile.
+clear, close). `muddy host port` uses a matching saved profile.
 
 Safety: while the server hides echo (passwords), input skips aliases and
 separators and is never added to history or logs.
@@ -132,7 +138,7 @@ New `src/terminal/` (no GUI dependency):
 - `parser.rs` — ANSI/ECMA-48 parser: SGR, plus CSI/OSC/DCS recognized and skipped
 - `formatting.rs` — `Style`/`Color`: 16, 256 and truecolor (`;` and `:` forms),
   bold, dim, italic, underline, blink, inverse, hidden, strikethrough
-- `palette.rs` — color resolution, bold-as-bright, presets (MUDforge, xterm)
+- `palette.rs` — color resolution, bold-as-bright, presets (Muddy, xterm)
 - `buffer.rs` — styled lines and a 10 000-line scrollback
 - `mod.rs` — `Terminal`: line assembly across reads, blank lines kept, tabs,
   backspace, GA/EOR prompts, commands echoed after the prompt, client messages
@@ -141,7 +147,7 @@ UI (`src/ui/terminal_view.rs`): styled rendering with terminal-style hard
 wrapping at the column count reported via NAWS; only visible rows are laid
 out. Text is selectable. View menu: font size, palette, bold-as-bright, clear.
 The command box takes keyboard focus whenever nothing else has it.
-`mudforge <host> [port]` connects on startup. `examples/demo_server.rs` is a
+`muddy <host> [port]` connects on startup. `examples/demo_server.rs` is a
 local test MUD (colors, UTF-8, prompts, masked password, a 2000-line flood).
 
 Validation: fmt and clippy `-D warnings` clean; **101 tests pass** (87 unit,
@@ -206,7 +212,7 @@ return"); the command box keeps focus after Enter; Enter in Host/Port connects;
 ## 1. Project structure
 
 ```text
-mudforge/
+muddy/
 ├── Cargo.toml            package + 5 dependencies (edition 2024)
 ├── Cargo.lock            generated on first build, committed (binary crate)
 ├── README.md
@@ -216,7 +222,7 @@ mudforge/
 │   │   ├── mod.rs        (112 lines) connect(), NetworkEvent, ConnectionHandle
 │   │   └── telnet.rs     (98 lines)  TelnetDecoder state machine + 3 tests
 │   └── ui/
-│       └── mod.rs        (174 lines) MudForgeApp: connection bar, output, input
+│       └── mod.rs        (174 lines) MuddyApp: connection bar, output, input
 ├── docs/
 │   ├── HANDOFF.md        project specification from the previous agent
 │   └── STATUS.md         this file
@@ -254,7 +260,7 @@ needs them yet).
 
 ## 3. What works today
 
-- **Threading model is sound.** Tokio runs on a dedicated `mudforge-runtime`
+- **Threading model is sound.** Tokio runs on a dedicated `muddy-runtime`
   thread; eframe owns the main thread. The UI never touches sockets — it talks
   to the network task through two `mpsc` channels. This matches the spec's
   "GUI must not perform socket operations" rule.

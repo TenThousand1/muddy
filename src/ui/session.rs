@@ -8,12 +8,12 @@ use std::time::Instant;
 use eframe::egui;
 use tokio::sync::mpsc;
 
-use mudforge::automation::{AliasSet, History, RateLimiter, TriggerSet, expand_input};
-use mudforge::config::{Profile, Settings};
-use mudforge::logging::SessionLog;
-use mudforge::network::{self, ConnectionHandle, NetworkEvent};
-use mudforge::telnet::{SessionEvent, TelnetConfig};
-use mudforge::terminal::{Color, Encoding, SearchMatch, Terminal};
+use muddy::automation::{AliasSet, History, RateLimiter, TriggerSet, expand_input};
+use muddy::config::{Profile, Settings};
+use muddy::logging::SessionLog;
+use muddy::network::{self, ConnectionHandle, NetworkEvent};
+use muddy::telnet::{SessionEvent, TelnetConfig};
+use muddy::terminal::{Color, Encoding, SearchMatch, Terminal};
 
 use super::status_panel::MudData;
 
@@ -281,7 +281,7 @@ impl Session {
     }
 
     pub fn start_log(&mut self) {
-        let Some(dir) = mudforge::config::logs_dir() else {
+        let Some(dir) = muddy::config::logs_dir() else {
             self.terminal
                 .system("[Logging unavailable: no configuration directory]");
             return;

@@ -7,10 +7,10 @@ use tokio::{
     sync::mpsc,
 };
 
-use mudforge::network::{self, NetworkEvent};
-use mudforge::protocols::gmcp::GmcpMessage;
-use mudforge::telnet::commands::{DO, IAC, SB, SE, WILL, option, ttype};
-use mudforge::telnet::{SessionEvent, TelnetConfig};
+use muddy::network::{self, NetworkEvent};
+use muddy::protocols::gmcp::GmcpMessage;
+use muddy::telnet::commands::{DO, IAC, SB, SE, WILL, option, ttype};
+use muddy::telnet::{SessionEvent, TelnetConfig};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -81,7 +81,7 @@ async fn negotiates_text_and_commands_end_to_end() {
     server.write_all(&[SE]).await.unwrap();
 
     let mut expected = vec![IAC, WILL, option::TTYPE, IAC, SB, option::TTYPE, ttype::IS];
-    expected.extend(b"MUDFORGE");
+    expected.extend(b"MUDDY");
     expected.extend([IAC, SE]);
     assert_eq!(read_exact(&mut server, expected.len()).await, expected);
 

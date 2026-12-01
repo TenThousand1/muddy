@@ -3,9 +3,9 @@
 
 use eframe::egui;
 
-use mudforge::automation::{Alias, AliasSet, Trigger, TriggerSet};
-use mudforge::config::{Profile, Settings};
-use mudforge::terminal::{Encoding, Palette};
+use muddy::automation::{Alias, AliasSet, Trigger, TriggerSet};
+use muddy::config::{Profile, Settings};
+use muddy::terminal::{Encoding, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -387,7 +387,7 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.end_row();
         });
     ui.add_space(8.0);
-    match mudforge::config::config_dir() {
+    match muddy::config::config_dir() {
         Some(dir) => ui.weak(format!("Saved automatically to {}", dir.display())),
         None => ui.weak("No configuration directory: settings are not saved."),
     };
