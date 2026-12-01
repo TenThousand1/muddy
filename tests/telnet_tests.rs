@@ -142,7 +142,7 @@ fn session_handles_full_login_sequence() {
     expected_output.extend([IAC, WILL, option::NAWS]);
     expected_output.extend([IAC, SB, option::NAWS, 0, 80, 0, 24, IAC, SE]);
     expected_output.extend([IAC, DO, option::EOR]);
-    expected_output.extend([IAC, mudforge::telnet::commands::DONT, option::MCCP2]);
+    expected_output.extend([IAC, DO, option::MCCP2]);
     expected_output.extend([IAC, SB, option::TTYPE, ttype::IS]);
     expected_output.extend(b"MUDFORGE");
     expected_output.extend([IAC, SE]);

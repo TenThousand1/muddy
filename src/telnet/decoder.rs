@@ -98,12 +98,35 @@ impl TelnetDecoder {
     /// Consecutive data bytes are merged into a single [`TelnetEvent::Data`].
     /// Data is never held back between calls, but a partial command is.
     pub fn decode(&mut self, input: &[u8]) -> Vec<TelnetEvent> {
+        self.decode_until(input, None).0
+    }
+
+    /// Like [`decode`](Self::decode), but stops right after a complete
+    /// `IAC SB <stop_after> … IAC SE`. Returns the events and how many input
+    /// bytes were consumed.
+    ///
+    /// MCCP needs this: every byte after the compression-start
+    /// subnegotiation is zlib data, not Telnet.
+    pub fn decode_until(
+        &mut self,
+        input: &[u8],
+        stop_after: Option<u8>,
+    ) -> (Vec<TelnetEvent>, usize) {
         let mut events = Vec::new();
-        for &byte in input {
+        for (index, &byte) in input.iter().enumerate() {
+            let before = events.len();
             self.step(byte, &mut events);
+            let stop = stop_after.is_some_and(|stop| {
+                events.len() > before
+                    && matches!(events.last(), Some(TelnetEvent::Subnegotiation { option, .. }) if *option == stop)
+            });
+            if stop {
+                self.flush_data(&mut events);
+                return (events, index + 1);
+            }
         }
         self.flush_data(&mut events);
-        events
+        (events, input.len())
     }
 
     /// True when the decoder is between commands (no partial sequence buffered).
@@ -369,6 +392,29 @@ mod tests {
             decoder.decode(b"\0b"),
             vec![TelnetEvent::Data(b"b".to_vec())]
         );
+    }
+
+    #[test]
+    fn decode_until_stops_after_requested_subnegotiation() {
+        let mut decoder = TelnetDecoder::new();
+        let input = [b'a', IAC, SB, option::MCCP2, IAC, SE, 0x78, 0x9c, IAC];
+        let (events, consumed) = decoder.decode_until(&input, Some(option::MCCP2));
+        assert_eq!(consumed, 6);
+        assert_eq!(
+            events,
+            vec![
+                TelnetEvent::Data(b"a".to_vec()),
+                TelnetEvent::Subnegotiation {
+                    option: option::MCCP2,
+                    data: vec![],
+                },
+            ]
+        );
+        assert!(decoder.is_idle());
+        // Other subnegotiations do not stop decoding.
+        let input = [IAC, SB, option::GMCP, IAC, SE, b'z'];
+        let (_, consumed) = TelnetDecoder::new().decode_until(&input, Some(option::MCCP2));
+        assert_eq!(consumed, input.len());
     }
 
     #[test]

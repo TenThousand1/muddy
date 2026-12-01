@@ -17,13 +17,14 @@ use tokio::{
 };
 use tracing::{info, warn};
 
+use crate::protocols::gmcp::GmcpMessage;
 use crate::telnet::{SessionEvent, TelnetConfig, TelnetSession};
 
 /// How long to wait for the TCP connection before giving up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Events from the connection task to the client.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NetworkEvent {
     Status(String),
     Connected,
@@ -35,14 +36,18 @@ pub enum NetworkEvent {
     Prompt,
     /// Server-side echo changed; `true` means hide typed input.
     RemoteEcho(bool),
+    /// MUD protocol information: one of [`SessionEvent::Compression`],
+    /// `Mxp`, `Charset`, `Gmcp`, `Msdp` or `Mssp`.
+    Protocol(SessionEvent),
     /// The connection ended (or never started). Always the last event.
     Disconnected(String),
 }
 
 /// Requests from the client to the connection task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClientCommand {
     SendLine(String),
+    SendGmcp(GmcpMessage),
     WindowSize { columns: u16, rows: u16 },
     Disconnect,
 }
@@ -59,6 +64,10 @@ pub struct ConnectionHandle {
 impl ConnectionHandle {
     pub fn send_line(&self, line: impl Into<String>) -> Result<(), String> {
         self.send(ClientCommand::SendLine(line.into()))
+    }
+
+    pub fn send_gmcp(&self, message: GmcpMessage) -> Result<(), String> {
+        self.send(ClientCommand::SendGmcp(message))
     }
 
     pub fn set_window_size(&self, columns: u16, rows: u16) -> Result<(), String> {
@@ -142,8 +151,8 @@ async fn run_connection(
                 Some(ClientCommand::WindowSize { columns, rows }) => {
                     config.window_size = (columns, rows);
                 }
-                Some(ClientCommand::SendLine(_)) => {
-                    warn!("line dropped: not connected yet");
+                Some(ClientCommand::SendLine(_) | ClientCommand::SendGmcp(_)) => {
+                    warn!("message dropped: not connected yet");
                 }
                 Some(ClientCommand::Disconnect) | None => {
                     events.send(NetworkEvent::Disconnected("Cancelled".into()));
@@ -186,6 +195,7 @@ async fn session_loop(
             incoming = reader.read(&mut buffer) => match incoming {
                 Ok(0) => return "Remote host closed the connection".into(),
                 Ok(count) => {
+                    let mut fatal = None;
                     for event in session.receive(&buffer[..count]) {
                         match event {
                             SessionEvent::Data(bytes) => events.send(NetworkEvent::Data(bytes)),
@@ -195,13 +205,28 @@ async fn session_loop(
                             SessionEvent::Subnegotiation { option, data } => {
                                 tracing::debug!(option, len = data.len(), "unhandled subnegotiation");
                             }
+                            SessionEvent::Error(error) => fatal = Some(error),
+                            protocol => {
+                                tracing::debug!(?protocol, "protocol event");
+                                events.send(NetworkEvent::Protocol(protocol));
+                            }
                         }
+                    }
+                    if let Some(error) = fatal {
+                        let _ = writer.write_all(&session.take_output()).await;
+                        let _ = writer.shutdown().await;
+                        return format!("Protocol error: {error}");
                     }
                 }
                 Err(error) => return error.to_string(),
             },
             command = commands.recv() => match command {
                 Some(ClientCommand::SendLine(line)) => session.send_line(&line),
+                Some(ClientCommand::SendGmcp(message)) => {
+                    if !session.send_gmcp(&message) {
+                        warn!(package = %message.package, "GMCP not enabled; message dropped");
+                    }
+                }
                 Some(ClientCommand::WindowSize { columns, rows }) => {
                     session.set_window_size(columns, rows);
                 }

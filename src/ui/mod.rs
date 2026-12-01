@@ -150,6 +150,7 @@ impl MudForgeApp {
                 NetworkEvent::Prompt => self.terminal.prompt(),
                 NetworkEvent::RemoteEcho(on) => self.remote_echo = on,
                 NetworkEvent::Status(status) => self.status = status,
+                NetworkEvent::Protocol(_) => {}
             }
         }
     }

@@ -18,4 +18,6 @@ pub mod session;
 
 pub use decoder::{TelnetDecoder, TelnetEvent, Verb};
 pub use negotiation::{Negotiator, OptionChange, OptionPolicy, QState, Side};
-pub use session::{SessionEvent, TelnetConfig, TelnetSession};
+pub use session::{
+    CLIENT_NAME, CLIENT_VERSION, Protocols, SessionEvent, TelnetConfig, TelnetSession,
+};

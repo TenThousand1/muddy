@@ -4,5 +4,6 @@
 //! (see `tests/`). The desktop application lives in `main.rs` and `ui/`.
 
 pub mod network;
+pub mod protocols;
 pub mod telnet;
 pub mod terminal;
