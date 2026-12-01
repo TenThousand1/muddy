@@ -1,0 +1,159 @@
+# MUDforge — Baseline Status Report
+
+**Date:** 2026-12-01
+**Snapshot:** tag `v0.1.0` (initial import of the ChatGPT-generated starter)
+**Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11
+
+This report records the actual state of the starter project before any
+development work, so later changes can be measured against it. The project
+specification lives in [HANDOFF.md](HANDOFF.md).
+
+---
+
+## 1. Project structure
+
+```text
+mudforge/
+├── Cargo.toml            package + 5 dependencies (edition 2024)
+├── Cargo.lock            generated on first build, committed (binary crate)
+├── README.md
+├── src/
+│   ├── main.rs           (40 lines)  tracing init, Tokio runtime thread, eframe launch
+│   ├── network/
+│   │   ├── mod.rs        (112 lines) connect(), NetworkEvent, ConnectionHandle
+│   │   └── telnet.rs     (98 lines)  TelnetDecoder state machine + 3 tests
+│   └── ui/
+│       └── mod.rs        (174 lines) MudForgeApp: connection bar, output, input
+├── docs/
+│   ├── HANDOFF.md        project specification from the previous agent
+│   └── STATUS.md         this file
+├── LICENSE               MIT (added at import; Cargo.toml already declared MIT)
+└── .gitattributes        normalizes line endings to LF across Windows/Linux
+```
+
+About 420 lines of Rust in total (after `cargo fmt`). Compared with the target layout in the
+handoff spec, the `telnet/`, `protocols/`, `terminal/`, `config/`,
+`scripting/` modules and the `tests/` directory do not exist yet.
+
+### Dependencies
+
+| Crate | Version | Used for |
+|---|---|---|
+| eframe | 0.33 (0.33.3 resolved) | GUI |
+| tokio | 1 (1.54.1 resolved) | async TCP, channels, timeout |
+| tracing / tracing-subscriber | 0.1 / 0.3 | logging (`RUST_LOG`) |
+| anyhow | 1 | **declared but unused** |
+
+Serde, TOML, regex and tokio-util from the spec are not yet added (nothing
+needs them yet).
+
+## 2. Validation results
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | **Failed** on import (9 diffs, style only). Fixed by running `cargo fmt` before the initial commit. |
+| `cargo check` | Pass, no warnings |
+| `cargo test` | Pass — 3/3 (`passes_plain_text`, `refuses_server_option_request`, `handles_escaped_iac`) |
+| `cargo clippy --all-targets` | Pass, no warnings |
+| `cargo clippy -- -W clippy::pedantic` | 3 minor warnings (2 identical match arms, 1 needless pass-by-value) |
+| Run against a live MUD | Not yet done |
+| Linux build | Not yet done |
+
+## 3. What works today
+
+- **Threading model is sound.** Tokio runs on a dedicated `mudforge-runtime`
+  thread; eframe owns the main thread. The UI never touches sockets — it talks
+  to the network task through two `mpsc` channels. This matches the spec's
+  "GUI must not perform socket operations" rule.
+- **Connection lifecycle (basic).** 15 s connect timeout, read/write loop with
+  `tokio::select!`, clean shutdown when the remote closes or when the UI drops
+  its `ConnectionHandle` (dropping the sender ends the task, so Disconnect does
+  in fact close the socket).
+- **Telnet decoder is already incremental.** `TelnetDecoder` keeps its `State`
+  between `process()` calls, so commands split across TCP reads are handled.
+  States: `Data`, `Iac`, `Option(cmd)`, `Subnegotiation`, `SubnegotiationIac`.
+- **Conservative negotiation.** Every `WILL x` gets `DONT x`, every `DO x`
+  gets `WONT x`; `WONT`/`DONT` are ignored. `IAC IAC` decodes to a literal 0xFF.
+- **UI.** Host/port bar, Connect/Disconnect, status label, monospace output with
+  stick-to-bottom scroll, command line with Enter-to-send, 5000-line scrollback.
+
+## 4. Defects and gaps found
+
+Ordered roughly by how soon they will bite.
+
+### Correctness bugs
+
+1. **Lines broken at TCP read boundaries.** `ui::append_text` treats every
+   chunk as complete lines. If the server sends `"You see a dr"` and then
+   `"agon.\r\n"` in two reads, the scrollback shows two lines. Needs a
+   pending-partial-line buffer (belongs in the future terminal engine, not the UI).
+2. **UTF-8 split across reads becomes `�`.** `network` calls
+   `String::from_utf8_lossy` on each chunk independently. A multi-byte
+   character split across two reads is corrupted. Needs an incremental UTF-8
+   decoder that holds back an incomplete trailing sequence.
+3. **Blank lines are dropped** (`if !line.is_empty()`), which loses deliberate
+   spacing in room descriptions and ASCII art.
+4. **No negotiation loop protection.** The decoder replies to every
+   `WILL`/`DO`, even repeats. A misbehaving server can create a reply loop.
+   Needs per-option state (RFC 1143 "Q method").
+5. **Repeated Connect while connecting.** `connected` stays `false` until the
+   `Connected` event, so the Connect button remains active and a second click
+   starts a second connection (the first is orphaned). Needs a `Connecting` state.
+
+### Protocol gaps (expected at this stage)
+
+6. Subnegotiation payloads are discarded; nothing parses `SB … SE`.
+7. `IAC GA` / `IAC EOR` are swallowed silently — these are how MUDs mark
+   prompts, so prompt detection is impossible today.
+8. No outgoing encoder: `send_line` writes raw bytes without IAC escaping.
+   (Harmless for valid UTF-8, which never contains 0xFF, but must go through an
+   encoder once binary/charset options exist.)
+9. CR NUL / bare CR handling (RFC 854) is not implemented.
+10. No TTYPE, NAWS, ECHO (password masking), SGA, CHARSET, MCCP, GMCP, MSDP, MXP.
+11. ANSI escape sequences are shown as raw text.
+
+### Architecture / maintainability
+
+12. `TelnetDecoder::process` returns `(Vec<u8>, Vec<Vec<u8>>)` — text and raw
+    reply bytes. It should emit typed events (`Data`, `Command`, `Negotiate`,
+    `Subnegotiation`, `GoAhead`) and let a separate negotiation layer decide
+    replies. This is the main refactor for Phase 2.
+13. Telnet lives under `network/`; the spec puts it in its own `telnet/` module,
+    independent of Tokio so it can be unit-tested with plain byte slices.
+14. Network events carry `String`, which forces decoding in the network task.
+    Better: send decoded bytes/terminal events and let the terminal engine own
+    text decoding.
+15. Channels are unbounded in both directions — no backpressure if the UI stalls.
+16. UI polls every 50 ms via `request_repaint_after`; the network task could
+    instead call `ctx.request_repaint()` when an event arrives.
+17. Output renders one `Label` per line for all 5000 lines every frame; use
+    `ScrollArea::show_rows` to render only visible rows.
+18. `anyhow` is unused; there is no `rust-version` in Cargo.toml (edition 2024
+    needs ≥ 1.85); no CI.
+
+## 5. Recommended next tasks
+
+**Phase 1 wrap-up (small, do first)**
+
+1. Add a `Connecting` state and disable Connect while it is set.
+2. Add `rust-version = "1.85"` and remove `anyhow` (or start using it).
+3. Add GitHub Actions CI: fmt, clippy, test on `windows-latest` and `ubuntu-latest`.
+4. Build and run once on Linux to confirm eframe system dependencies.
+
+**Phase 2 — Telnet engine**
+
+5. Move the decoder to `src/telnet/` with no Tokio dependency.
+6. Redesign the decoder to emit typed `TelnetEvent`s, keeping the explicit
+   state machine (Data, Iac, Negotiate, Subnegotiation, SubnegotiationIac).
+   Buffer SB payloads with a size cap.
+7. Add `telnet/negotiation.rs` implementing RFC 1143 per-option state and a
+   policy table for which options we accept.
+8. Add `telnet/encoder.rs` for outgoing data (IAC doubling, CR LF) and commands.
+9. Implement SGA, ECHO (mask input), TTYPE, NAWS.
+10. Tests: every command, split at every byte offset, multiple commands per
+    chunk, incomplete/oversized SB, invalid sequences, negotiation loops.
+
+**Phase 3 entry point**
+
+11. Fix bugs 1–3 by introducing `terminal/` with an incremental UTF-8 decoder
+    and a line buffer that tracks the in-progress line, before adding ANSI.
