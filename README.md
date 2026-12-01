@@ -16,6 +16,7 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   - 16 / 256 / truecolor, bold-as-bright, dim, italic, underline,
     strikethrough, inverse, hidden
   - line assembly, prompts (GA/EOR) with your command echoed after them
+- TLS (encrypted) connections for MUDs that offer a TLS port
 - MUD protocols (`src/protocols/`): MCCP2 compression, GMCP, MSDP, MSSP,
   CHARSET, and MXP (styles, clickable `SEND`/web links, custom elements)
 - Text encodings: UTF-8 with automatic Latin-1 fallback, Latin-1, CP437
@@ -95,6 +96,21 @@ logs go to the `logs` folder next to it.
 
 Keys: **Enter** send, **Up/Down** history, **Ctrl+F** find in scrollback
 (Enter: older match, Shift+Enter: newer, Esc: close).
+
+### Encrypted connections (TLS)
+
+Plain Telnet sends everything, including your password, as readable text.
+If a MUD offers a TLS port (check its website; it is usually a different port
+number), tick **TLS** next to the port, or **Use TLS** in the profile.
+
+- Certificates are checked against the same trusted authorities browsers use.
+- Many MUDs use self-signed certificates. For those, tick **Accept any
+  certificate** in the profile: still encrypted, but the server's identity is
+  not verified. The top bar then shows `TLS!` instead of `TLS`.
+- To hide your IP address from a game, use a VPN; the client itself cannot.
+
+Try it locally: `cargo run --example demo_server -- 4443 --tls`, then a
+profile for `localhost:4443` with TLS and "Accept any certificate" ticked.
 
 ### Try it without a real MUD
 

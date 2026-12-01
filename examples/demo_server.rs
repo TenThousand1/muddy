@@ -1,9 +1,13 @@
 //! A tiny local Telnet "MUD" for trying the client without a real server.
 //!
 //! ```sh
-//! cargo run --example demo_server          # listens on 127.0.0.1:4000
-//! cargo run --example demo_server -- 5000  # another port
+//! cargo run --example demo_server                # listens on 127.0.0.1:4000
+//! cargo run --example demo_server -- 5000        # another port
+//! cargo run --example demo_server -- 4443 --tls  # TLS, self-signed certificate
 //! ```
+//!
+//! With `--tls`, connect with TLS ticked and "Accept any certificate" set in
+//! the profile (the certificate is generated at start-up and self-signed).
 //!
 //! Connect Muddy to `localhost` and the port. The server negotiates
 //! TTYPE, NAWS, ECHO, EOR, CHARSET, MCCP2 (compresses everything after
@@ -13,11 +17,16 @@
 //! Commands: `look`, `colors`, `mxp`, `latin1`, `hit`, `heal`, `long`,
 //! `spam`, `quit`; anything else is echoed.
 
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpListener,
 };
+
+/// A plain or TLS connection.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
 use miniz_oxide::deflate::stream::deflate;
@@ -43,22 +52,60 @@ const GMCP: u8 = 201;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let port = std::env::args()
-        .nth(1)
-        .and_then(|p| p.parse::<u16>().ok())
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tls = args.iter().any(|a| a == "--tls");
+    let port = args
+        .iter()
+        .find_map(|p| p.parse::<u16>().ok())
         .unwrap_or(4000);
+    let acceptor = tls.then(tls_acceptor);
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    println!("demo MUD listening on 127.0.0.1:{port} (Ctrl+C to stop)");
+    println!(
+        "demo MUD listening on 127.0.0.1:{port}{} (Ctrl+C to stop)",
+        if tls { " with TLS (self-signed)" } else { "" }
+    );
     loop {
         let (socket, peer) = listener.accept().await?;
         println!("{peer} connected");
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            if let Err(error) = session(socket).await {
+            let stream: Box<dyn Stream> = match acceptor {
+                None => Box::new(socket),
+                Some(acceptor) => match acceptor.accept(socket).await {
+                    Ok(secure) => {
+                        println!("  tls: handshake complete");
+                        Box::new(secure)
+                    }
+                    Err(error) => {
+                        println!("{peer} TLS handshake failed: {error}");
+                        return;
+                    }
+                },
+            };
+            if let Err(error) = session(stream).await {
                 println!("{peer} error: {error}");
             }
             println!("{peer} disconnected");
         });
     }
+}
+
+/// A TLS acceptor with a fresh self-signed certificate for localhost.
+fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    let generated =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("generate certificate");
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der()));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![generated.cert.der().clone()], key)
+    .expect("certificate");
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
 /// What the client agreed to.
@@ -73,7 +120,7 @@ struct Agreed {
 }
 
 struct Conn {
-    socket: TcpStream,
+    socket: Box<dyn Stream>,
     /// Telnet-stripped input waiting to become lines.
     input: Vec<u8>,
     /// Raw input that may end in a partial Telnet sequence.
@@ -339,7 +386,7 @@ fn mssp_var(name: &str, value: &str) -> Vec<u8> {
     msdp_var(name, value)
 }
 
-async fn session(socket: TcpStream) -> std::io::Result<()> {
+async fn session(socket: Box<dyn Stream>) -> std::io::Result<()> {
     let mut conn = Conn {
         socket,
         input: Vec::new(),

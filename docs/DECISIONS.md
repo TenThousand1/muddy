@@ -370,6 +370,31 @@ existing clones.
 
 ---
 
+## D22. TLS with rustls; self-signed certificates only by choice
+
+**Date:** 2026-12-01
+
+**Decision:** TLS uses `rustls` + `tokio-rustls` with the `ring` crypto
+backend and Mozilla's root certificates (`webpki-roots`). Verification is on
+by default. A profile can choose "accept any certificate" for MUDs with
+self-signed certificates; that mode still verifies the handshake signatures
+(so the session is encrypted to whoever holds the certificate's key) but not
+the certificate chain or name. Quick connect only offers verified TLS; the
+unverified mode must be chosen deliberately in a profile. The UI marks it
+`TLS!`.
+
+**Why:** Telnet sends passwords in clear text. `rustls` is pure Rust with no
+OpenSSL dependency, and the `ring` backend builds on Windows and Linux
+without extra tools (the default `aws-lc-rs` backend needs CMake/NASM).
+Bundled roots behave the same on every machine. This is network plumbing,
+not MUD protocol logic, so a library is in line with the spec.
+
+**Not done:** client certificates, certificate pinning (remembering a
+self-signed certificate after first use), STARTTLS-style upgrades, and IP
+anonymity (use a VPN; a SOCKS5 proxy option could be added later).
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.

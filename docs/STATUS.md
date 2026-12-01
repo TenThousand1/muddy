@@ -13,6 +13,31 @@ report for the starter project (`v0.1.0`). The project specification lives in
 
 ## Progress since baseline
 
+### TLS connections (`v0.5.7`)
+
+- `src/network/tls.rs`: TLS via `rustls` (ring backend, no native build tools
+  needed) and `tokio-rustls`; certificates checked against Mozilla's roots
+  (`webpki-roots`); optional "accept any certificate" mode that still checks
+  handshake signatures. Host names and IP addresses both work (SNI).
+- The connection task runs the same Telnet session over plain TCP or TLS;
+  MCCP, GMCP, MSDP and MXP all work inside TLS.
+- Errors explain themselves: untrusted (self-signed) certificate, wrong name,
+  expired, a plain Telnet port, or no TLS answer within 15 seconds.
+- UI: **TLS** checkbox in the connection bar; profiles have **Use TLS** and
+  **Accept any certificate**; badge `TLS` (verified) or `TLS!` (unverified);
+  the output says "Encrypted: TLS 1.3 …".
+- `demo_server -- <port> --tls` serves TLS with a generated self-signed
+  certificate.
+- Also from v0.5.6: connection failures explain likely causes (firewall or
+  proxy, refused, unknown host).
+
+Validation: 211 tests pass, including a local TLS server (accepted
+self-signed, rejected in verified mode with the right hint, TLS against a
+plain port). Checked in the GUI against the TLS demo server: TLS 1.3, `TLS!`
+badge, all protocols and the password prompt working; and Quick connect with
+TLS showing the self-signed certificate explanation. Not yet tested against a
+real MUD's TLS port (non-standard ports are blocked on the test network).
+
 ### Renamed to Muddy (`v0.5.5`)
 
 The client, crate, binary, repository, settings folder and documentation are

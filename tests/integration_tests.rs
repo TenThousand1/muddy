@@ -30,6 +30,7 @@ fn start_client(
         &tokio::runtime::Handle::current(),
         "127.0.0.1".into(),
         port,
+        network::TlsMode::Off,
         TelnetConfig::default(),
         Arc::new(|| {}),
     )

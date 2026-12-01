@@ -1,4 +1,4 @@
-//! TCP connection task.
+//! TCP connection task (plain Telnet or TLS).
 //!
 //! [`connect`] spawns one Tokio task per connection. The task owns the socket
 //! and a [`TelnetSession`]; the caller talks to it only through channels:
@@ -6,16 +6,17 @@
 //! out. Nothing here knows about the GUI. A [`Notify`] callback lets the GUI
 //! wake up when an event arrives instead of polling.
 
+pub mod tls;
+
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
     sync::mpsc,
 };
 use tracing::{info, warn};
+
+pub use tls::TlsMode;
 
 use crate::protocols::gmcp::GmcpMessage;
 use crate::telnet::{SessionEvent, TelnetConfig, TelnetSession};
@@ -28,6 +29,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum NetworkEvent {
     Status(String),
     Connected,
+    /// The connection is encrypted; describes the TLS version, e.g.
+    /// "TLS 1.3". Sent right after `Connected` for TLS connections.
+    Secure(String),
     /// Server output bytes with Telnet removed. Text decoding (UTF-8, ANSI)
     /// is the terminal engine's job, so a character split across reads is
     /// not corrupted here.
@@ -85,11 +89,13 @@ impl ConnectionHandle {
     }
 }
 
-/// Starts connecting to `host:port` on `runtime`.
+/// Starts connecting to `host:port` on `runtime`, encrypted if `tls` asks
+/// for it.
 pub fn connect(
     runtime: &tokio::runtime::Handle,
     host: String,
     port: u16,
+    tls: TlsMode,
     config: TelnetConfig,
     notify: Notify,
 ) -> (ConnectionHandle, mpsc::UnboundedReceiver<NetworkEvent>) {
@@ -99,7 +105,7 @@ pub fn connect(
         tx: event_tx,
         notify,
     };
-    runtime.spawn(run_connection(host, port, config, command_rx, events));
+    runtime.spawn(run_connection(host, port, tls, config, command_rx, events));
     (
         ConnectionHandle {
             commands: command_tx,
@@ -124,6 +130,7 @@ impl EventSink {
 async fn run_connection(
     host: String,
     port: u16,
+    tls: TlsMode,
     mut config: TelnetConfig,
     mut commands: mpsc::UnboundedReceiver<ClientCommand>,
     events: EventSink,
@@ -166,29 +173,69 @@ async fn run_connection(
     if let Err(error) = stream.set_nodelay(true) {
         warn!(%error, "could not set TCP_NODELAY");
     }
-    events.send(NetworkEvent::Connected);
 
-    let (reader, writer) = stream.into_split();
-    let reason = session_loop(
-        reader,
-        writer,
-        TelnetSession::new(config),
-        commands,
-        &events,
-    )
-    .await;
+    let session = TelnetSession::new(config);
+    let reason = if tls.is_tls() {
+        let secure = match tls_handshake(stream, &host, &address, tls).await {
+            Ok(secure) => secure,
+            Err(reason) => {
+                events.send(NetworkEvent::Disconnected(reason));
+                return;
+            }
+        };
+        let (_, connection) = secure.get_ref();
+        let version = connection
+            .protocol_version()
+            .and_then(|v| v.as_str())
+            .unwrap_or("TLS")
+            .replace('_', " ")
+            .replace("TLSv1 ", "TLS 1.")
+            .replace("TLSv1", "TLS 1");
+        info!(%address, %version, "TLS established");
+        events.send(NetworkEvent::Connected);
+        events.send(NetworkEvent::Secure(version));
+        let (reader, writer) = tokio::io::split(secure);
+        session_loop(reader, writer, session, commands, &events).await
+    } else {
+        events.send(NetworkEvent::Connected);
+        let (reader, writer) = stream.into_split();
+        session_loop(reader, writer, session, commands, &events).await
+    };
     info!(%address, %reason, "disconnected");
     events.send(NetworkEvent::Disconnected(reason));
 }
 
+/// Performs the TLS handshake, with a timeout and readable errors.
+async fn tls_handshake(
+    stream: TcpStream,
+    host: &str,
+    address: &str,
+    mode: TlsMode,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    let connector = tls::connector(mode)?;
+    let name = tls::server_name(host)?;
+    match tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, stream)).await {
+        Ok(Ok(secure)) => Ok(secure),
+        Ok(Err(error)) => Err(tls::describe_handshake_error(&error, address)),
+        Err(_) => Err(tls::handshake_timeout_message(
+            address,
+            CONNECT_TIMEOUT.as_secs(),
+        )),
+    }
+}
+
 /// Runs until the connection ends; returns the reason.
-async fn session_loop(
-    mut reader: OwnedReadHalf,
-    mut writer: OwnedWriteHalf,
+async fn session_loop<R, W>(
+    mut reader: R,
+    mut writer: W,
     mut session: TelnetSession,
     mut commands: mpsc::UnboundedReceiver<ClientCommand>,
     events: &EventSink,
-) -> String {
+) -> String
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut buffer = vec![0_u8; 16 * 1024];
     loop {
         tokio::select! {

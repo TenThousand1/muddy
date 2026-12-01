@@ -327,6 +327,11 @@ impl MuddyApp {
                     .hint_text(port_hint)
                     .desired_width(55.0),
             );
+            ui.add_enabled(editable, egui::Checkbox::new(&mut session.tls, "TLS"))
+                .on_hover_text(
+                    "Encrypt the connection. Use the game's TLS port \
+                     (often different from its Telnet port).",
+                );
             if host.changed() || port.changed() {
                 // Typing a different address leaves the profile.
                 let matches_profile = session.profile(settings).is_some_and(|p| {
@@ -356,7 +361,8 @@ impl MuddyApp {
                         } else {
                             host.clone()
                         };
-                        let profile = Profile::new(&name, &host, port);
+                        let mut profile = Profile::new(&name, &host, port);
+                        profile.tls = session.tls;
                         session.use_profile(&profile);
                         settings.profiles.push(profile);
                     }
@@ -592,6 +598,20 @@ fn protocol_badges(ui: &mut egui::Ui, session: &Session) {
     badge(ui, status.gmcp, "GMCP", "Receiving GMCP data");
     badge(ui, status.msdp, "MSDP", "Receiving MSDP data");
     badge(ui, status.mxp, "MXP", "MXP tags and links enabled");
+    if let Some(version) = &status.tls {
+        let (text, tip) = if session.tls_accept_any {
+            (
+                "TLS!",
+                format!("Encrypted ({version}), but the server's certificate was not checked"),
+            )
+        } else {
+            (
+                "TLS",
+                format!("Encrypted ({version}), certificate verified"),
+            )
+        };
+        badge(ui, true, text, &tip);
+    }
     if let Some(charset) = &status.charset {
         badge(ui, true, charset, "Character set agreed with the server");
     }

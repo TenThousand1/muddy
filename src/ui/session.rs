@@ -37,6 +37,8 @@ pub struct ProtocolStatus {
     pub gmcp: bool,
     pub msdp: bool,
     pub charset: Option<String>,
+    /// TLS version, when the connection is encrypted.
+    pub tls: Option<String>,
 }
 
 /// Scrollback search for one session.
@@ -101,6 +103,10 @@ pub struct Session {
     pub profile: Option<String>,
     pub host: String,
     pub port: String,
+    /// Connect with TLS.
+    pub tls: bool,
+    /// With TLS, accept any certificate (from the profile).
+    pub tls_accept_any: bool,
     pub command: String,
     pub history: History,
     pub terminal: Terminal,
@@ -132,6 +138,8 @@ impl Session {
             profile: None,
             host: String::new(),
             port: String::new(),
+            tls: false,
+            tls_accept_any: false,
             command: String::new(),
             history: History::default(),
             terminal: Terminal::default(),
@@ -174,6 +182,8 @@ impl Session {
         self.profile = Some(profile.name.clone());
         self.host = profile.host.clone();
         self.port = profile.port.to_string();
+        self.tls = profile.tls;
+        self.tls_accept_any = profile.tls_accept_any_certificate;
         self.name = profile.name.clone();
     }
 
@@ -238,8 +248,10 @@ impl Session {
         self.terminal.set_encoding(encoding);
         self.data.clear();
         self.protocol_status = ProtocolStatus::default();
-        self.terminal
-            .system(&format!("[Connecting to {host}:{port}...]"));
+        self.terminal.system(&format!(
+            "[Connecting to {host}:{port}{}...]",
+            if self.tls { " with TLS" } else { "" }
+        ));
         for error in self.automation_errors() {
             self.terminal.system(&format!("[Automation: {error}]"));
         }
@@ -254,10 +266,12 @@ impl Session {
             ..TelnetConfig::default()
         };
         let ctx = ctx.clone();
+        let tls = network::TlsMode::from_flags(self.tls, self.tls_accept_any);
         let (handle, events) = network::connect(
             runtime,
             host,
             port,
+            tls,
             config,
             Arc::new(move || ctx.request_repaint()),
         );
@@ -374,6 +388,16 @@ impl Session {
                     self.status = format!("Connected to {}:{}", self.host.trim(), self.port.trim());
                     self.terminal.system("[Connected]");
                     self.focus_command = true;
+                }
+                NetworkEvent::Secure(version) => {
+                    let note = if self.tls_accept_any {
+                        " (certificate not checked)"
+                    } else {
+                        ", certificate verified"
+                    };
+                    self.terminal
+                        .system(&format!("[Encrypted: {version}{note}]"));
+                    self.protocol_status.tls = Some(version);
                 }
                 NetworkEvent::Disconnected(reason) => {
                     // Never connected (timeout, refused, unknown host) vs. a
@@ -525,14 +549,15 @@ impl Session {
     }
 }
 
-/// The first clause of a disconnect reason, for the status bar.
+/// The first clause of a disconnect reason, for the status bar: up to the
+/// first ": " or ". " (so `host:port` and version numbers stay whole).
 fn short_reason(reason: &str) -> &str {
-    reason
-        .split([':', '.'])
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(reason)
+    let end = [": ", ". "]
+        .iter()
+        .filter_map(|separator| reason.find(separator))
+        .min()
+        .unwrap_or(reason.len());
+    reason[..end].trim_end_matches('.').trim()
 }
 
 #[cfg(test)]
@@ -552,6 +577,14 @@ mod tests {
         assert_eq!(
             short_reason("Remote host closed the connection"),
             "Remote host closed the connection"
+        );
+        assert_eq!(
+            short_reason("TLS connection to localhost:4443 failed: The certificate..."),
+            "TLS connection to localhost:4443 failed"
+        );
+        assert_eq!(
+            short_reason("Disconnected by user."),
+            "Disconnected by user"
         );
         assert_eq!(short_reason(""), "");
     }

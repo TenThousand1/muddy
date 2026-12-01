@@ -15,6 +15,11 @@ pub struct Profile {
     pub encoding: Option<Encoding>,
     /// Write a log file for every session with this profile.
     pub log_sessions: bool,
+    /// Connect with TLS (encrypted). The port must be the game's TLS port.
+    pub tls: bool,
+    /// With TLS, accept any certificate (e.g. self-signed). Still encrypted,
+    /// but the server's identity is not checked.
+    pub tls_accept_any_certificate: bool,
     /// Used in addition to the global aliases/triggers (these come first).
     pub aliases: Vec<Alias>,
     pub triggers: Vec<Trigger>,
@@ -28,6 +33,8 @@ impl Default for Profile {
             port: 23,
             encoding: None,
             log_sessions: false,
+            tls: false,
+            tls_accept_any_certificate: false,
             aliases: Vec::new(),
             triggers: Vec::new(),
         }

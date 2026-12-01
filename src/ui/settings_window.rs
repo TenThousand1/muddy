@@ -151,6 +151,21 @@ impl SettingsWindow {
                             "Write a log file for every session",
                         );
                         ui.end_row();
+                        ui.label("Encryption");
+                        ui.vertical(|ui| {
+                            ui.checkbox(
+                                &mut profile.tls,
+                                "Use TLS (encrypted; needs the game's TLS port)",
+                            );
+                            ui.add_enabled(
+                                profile.tls,
+                                egui::Checkbox::new(
+                                    &mut profile.tls_accept_any_certificate,
+                                    "Accept any certificate (self-signed servers; not verified)",
+                                ),
+                            );
+                        });
+                        ui.end_row();
                     });
                 ui.add_space(8.0);
                 ui.weak(format!(
