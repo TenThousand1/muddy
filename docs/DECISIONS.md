@@ -292,6 +292,65 @@ open arbitrary local files or programs.
 
 ---
 
+## D18. Settings in one TOML file, saved automatically
+
+**Date:** 2026-12-01
+
+**Decision:** All settings — appearance, input, protocols, profiles, global
+aliases/triggers — live in one `settings.toml` in the platform config folder.
+Every struct uses `#[serde(default)]`. The app saves about a second after the
+last change (and on exit) by writing a temporary file and renaming it. A file
+that fails to parse is moved to `settings.toml.broken` and defaults are used.
+
+**Why:** One readable file is easy to back up, sync between machines and
+edit by hand. Defaults per field keep old files loading after upgrades;
+moving a broken file aside means a typo never destroys someone's triggers.
+No extra crate is used to find the config folder (`APPDATA`,
+`XDG_CONFIG_HOME`/`HOME`).
+
+**Not stored:** passwords (no auto-login yet), command history.
+
+---
+
+## D19. Automation is library code; the UI only applies it
+
+**Date:** 2026-12-01
+
+**Decision:** `src/automation/` holds aliases, triggers, history, input
+splitting and the rate limiter as pure functions over strings. A session
+compiles its profile's lists followed by the global lists (profile entries
+win). Triggers run on each finished server line and prompt (not on the
+partial line, client messages or echoed commands). Their outcome — commands,
+highlights, gag, captures — is applied by the UI session: highlights restyle
+the stored line, gags set `Line::hidden`, captures copy the line into a
+per-session panel `Terminal`.
+
+**Why:** Testable without a GUI or network, and ready to be driven by
+scripts in Phase 6.
+
+**Safety rules:**
+
+- Alias expansion stops at 10 levels or 100 commands (alias loops).
+- Trigger sends are limited to 20 per 2 seconds; extra ones are dropped with
+  one warning (trigger loops, hostile servers).
+- While the server hides echo (password prompts), input is sent exactly as
+  typed: no aliases, no separator splitting, not added to history, not
+  logged.
+
+---
+
+## D20. Sessions as tabs
+
+**Date:** 2026-12-01
+
+**Decision:** `ui::session::Session` owns everything per connection
+(network handle, terminal, protocol data, history, automation, log, capture
+panels, search). The app owns the settings and a list of sessions; every
+session is polled every frame, so background tabs keep receiving, running
+triggers and logging. NAWS size changes are sent to all sessions.
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.

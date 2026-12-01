@@ -24,6 +24,11 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   protocol switches
 - Status panel with HP/mana-style gauges and a browser for all GMCP/MSDP/MSSP
   data; protocol badges in the top bar
+- Several sessions at once in tabs; connection profiles; settings saved
+  automatically
+- Aliases (word and regex), triggers (send, highlight, gag, capture to a
+  panel), `;` command separator, command history (Up/Down)
+- Scrollback search (Ctrl+F) and per-session log files
 - Command input with Enter-to-send; typing always goes to the command line
 - Unit, fragmentation, pipeline and mock-server integration tests
 
@@ -35,11 +40,15 @@ See [docs/STATUS.md](docs/STATUS.md) for what is not done yet.
 src/
 ├── lib.rs          library crate: everything testable without the GUI
 ├── main.rs         desktop app entry point
+├── config/         settings and connection profiles (TOML)
+├── automation/     aliases, triggers, history, input splitting
+├── logging.rs      session log files
 ├── telnet/         protocol engine (no I/O): decoder, encoder, negotiation, session
 ├── protocols/      MCCP, GMCP, MSDP/MSSP, CHARSET, MXP parsing
 ├── terminal/       encodings, ANSI parser, MXP state, styles, palette, scrollback
 ├── network/        Tokio connection task, talks to the app through channels
-└── ui/             egui application: terminal_view.rs, status_panel.rs
+└── ui/             egui app: tabs (session.rs), terminal_view.rs,
+                    status_panel.rs, settings_window.rs
 tests/
 ├── telnet_tests.rs       Telnet fragmentation (every split point, every chunk size)
 ├── terminal_tests.rs     terminal fragmentation and Telnet-to-terminal pipeline
@@ -66,6 +75,25 @@ cargo test
 ```
 
 Set `RUST_LOG=debug` to see Telnet negotiation in the log.
+
+### Settings, profiles, aliases and triggers
+
+Open **Settings** in the menu bar. Settings are saved automatically to
+`%APPDATA%\MUDforge\settings.toml` on Windows or
+`~/.config/mudforge/settings.toml` on Linux (set `MUDFORGE_CONFIG_DIR` to use
+another folder). The file is plain TOML and can be edited by hand. Session
+logs go to the `logs` folder next to it.
+
+| Example | Kind | Effect |
+|---|---|---|
+| `k` → `kill $*` | word alias | `k rat` sends `kill rat` |
+| `^tt (\w+) (.*)$` → `tell $1 $2` | regex alias | `tt bob hi` sends `tell bob hi` |
+| `go` → `north;east;look` | word alias | sends three commands |
+| `You are hungry` → send `eat bread` | trigger | eats automatically |
+| `^(\w+) tells you` → capture `Tells`, highlight `gold` | regex trigger | copies tells to a side panel |
+
+Keys: **Enter** send, **Up/Down** history, **Ctrl+F** find in scrollback
+(Enter: older match, Shift+Enter: newer, Esc: close).
 
 ### Try it without a real MUD
 
@@ -102,5 +130,5 @@ and runs the release build on Linux under Xvfb connected to the demo server.
 
 Bold text is shown as a brighter color (no bold font weight yet); cursor
 movement sequences are ignored; MXP images/sounds/frames are not supported;
-settings are not saved yet. Profiles, search, logging, aliases, triggers and
-scripting come in later phases.
+command history is not kept between runs. Scripting (Lua) is planned for
+Phase 6.

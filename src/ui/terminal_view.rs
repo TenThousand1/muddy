@@ -11,7 +11,19 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
-use mudforge::terminal::{Line, Link, Palette, Rgb, Span, Terminal};
+use mudforge::terminal::{Color, Line, Link, Palette, Rgb, SearchMatch, Span, Terminal};
+
+/// Search results to highlight, and an optional line to scroll to.
+#[derive(Default)]
+pub struct Highlights<'a> {
+    /// Sorted by line.
+    pub matches: &'a [SearchMatch],
+    pub current: Option<usize>,
+    pub scroll_to: Option<u64>,
+}
+
+const MATCH_BG: Color = Color::Rgb(110, 95, 20);
+const CURRENT_MATCH_BG: Color = Color::Rgb(230, 140, 20);
 
 /// What the user asked for by clicking a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +75,12 @@ impl TerminalView {
     }
 
     /// Draws the terminal.
-    pub fn show(&mut self, ui: &mut egui::Ui, terminal: &Terminal) -> ViewOutput {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        terminal: &Terminal,
+        highlights: &Highlights<'_>,
+    ) -> ViewOutput {
         let font = self.font();
         let (char_width, row_height) = ui.fonts_mut(|fonts| {
             (
@@ -87,55 +104,73 @@ impl TerminalView {
 
                 let lines = terminal.lines();
                 let current = terminal.current_line();
-                let rows_of = |line: &Line| line.len().div_ceil(columns).max(1);
+                let rows_of = |line: &Line| {
+                    if line.hidden {
+                        0
+                    } else {
+                        line.len().div_ceil(columns).max(1)
+                    }
+                };
+                let first_number = terminal.first_line_number();
                 let mut total_rows: usize = lines.iter().map(rows_of).sum();
                 if !current.is_empty() {
                     total_rows += rows_of(current);
                 }
 
+                let mut scroll = egui::ScrollArea::vertical()
+                    .stick_to_bottom(highlights.scroll_to.is_none())
+                    .auto_shrink([false, false]);
+                if let Some(target) = highlights.scroll_to {
+                    let before: usize = lines
+                        .iter()
+                        .take(target.saturating_sub(first_number) as usize)
+                        .map(rows_of)
+                        .sum();
+                    let offset = before as f32 * row_height - available.y / 2.0;
+                    scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+                }
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    egui::ScrollArea::vertical()
-                        .stick_to_bottom(true)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, row_height, total_rows, |ui, visible| {
-                            let all = lines.iter().chain((!current.is_empty()).then_some(current));
-                            let mut row = 0;
-                            for line in all {
-                                let line_rows = rows_of(line);
-                                if row + line_rows <= visible.start {
-                                    row += line_rows;
-                                    continue;
+                    scroll.show_rows(ui, row_height, total_rows, |ui, visible| {
+                        let all = lines.iter().chain((!current.is_empty()).then_some(current));
+                        let mut row = 0;
+                        for (index, line) in all.enumerate() {
+                            let line_rows = rows_of(line);
+                            if row + line_rows <= visible.start {
+                                row += line_rows;
+                                continue;
+                            }
+                            let marked =
+                                mark_matches(line, first_number + index as u64, highlights);
+                            let line = marked.as_ref().unwrap_or(line);
+                            for part in 0..line_rows {
+                                if row >= visible.end {
+                                    return;
                                 }
-                                for part in 0..line_rows {
-                                    if row >= visible.end {
-                                        return;
-                                    }
-                                    if row >= visible.start {
-                                        let (job, links) =
-                                            self.row_job(line, part * columns, columns);
-                                        let galley = ui.fonts_mut(|f| f.layout_job(job));
-                                        let response = ui.add(
-                                            egui::Label::new(galley.clone())
-                                                .wrap_mode(egui::TextWrapMode::Extend)
-                                                .selectable(true),
+                                if row >= visible.start {
+                                    let (job, links) = self.row_job(line, part * columns, columns);
+                                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                    let response = ui.add(
+                                        egui::Label::new(galley.clone())
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .selectable(true),
+                                    );
+                                    if !links.is_empty() {
+                                        let (clicked, menu) = link_interaction(
+                                            ui, &response, &galley, &links, line, menu_open,
                                         );
-                                        if !links.is_empty() {
-                                            let (clicked, menu) = link_interaction(
-                                                ui, &response, &galley, &links, line, menu_open,
-                                            );
-                                            if clicked.is_some() {
-                                                action = clicked;
-                                            }
-                                            if menu.is_some() {
-                                                new_menu = menu;
-                                            }
+                                        if clicked.is_some() {
+                                            action = clicked;
+                                        }
+                                        if menu.is_some() {
+                                            new_menu = menu;
                                         }
                                     }
-                                    row += 1;
                                 }
+                                row += 1;
                             }
-                        });
+                        }
+                    });
                 });
             });
         if new_menu.is_some() {
@@ -274,6 +309,30 @@ fn link_interaction(
         return (None, Some(menu));
     }
     (None, None)
+}
+
+/// A copy of `line` with search matches highlighted, if it has any.
+fn mark_matches(line: &Line, number: u64, highlights: &Highlights<'_>) -> Option<Line> {
+    let matches = highlights.matches;
+    let start = matches.partition_point(|m| m.line < number);
+    let end = matches.partition_point(|m| m.line <= number);
+    if start == end {
+        return None;
+    }
+    let mut marked = line.clone();
+    for (index, found) in matches[start..end].iter().enumerate() {
+        let bg = if highlights.current == Some(start + index) {
+            CURRENT_MATCH_BG
+        } else {
+            MATCH_BG
+        };
+        marked.restyle(found.start, found.end, |style| {
+            style.bg = bg;
+            style.fg = Color::Rgb(255, 255, 255);
+            style.inverse = false;
+        });
+    }
+    Some(marked)
 }
 
 /// The actions a link offers, default first, with menu labels.

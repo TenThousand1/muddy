@@ -1,0 +1,415 @@
+//! The Settings window: profiles, aliases, triggers, input and display.
+//! Edits `Settings` in place; the app saves and applies changes.
+
+use eframe::egui;
+
+use mudforge::automation::{Alias, AliasSet, Trigger, TriggerSet};
+use mudforge::config::{Profile, Settings};
+use mudforge::terminal::{Encoding, Palette};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Profiles,
+    Aliases,
+    Triggers,
+    General,
+}
+
+/// Which list of aliases/triggers is being edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Global,
+    Profile(usize),
+}
+
+pub struct SettingsWindow {
+    pub open: bool,
+    tab: Tab,
+    scope: Scope,
+    selected_profile: usize,
+}
+
+impl Default for SettingsWindow {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: Tab::Profiles,
+            scope: Scope::Global,
+            selected_profile: 0,
+        }
+    }
+}
+
+impl SettingsWindow {
+    /// Opens the window on a profile (e.g. "edit this session's profile").
+    pub fn open_profile(&mut self, settings: &Settings, name: Option<&str>) {
+        self.open = true;
+        if let Some(index) = name.and_then(|n| settings.profiles.iter().position(|p| p.name == n)) {
+            self.selected_profile = index;
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) {
+        let mut open = self.open;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_size([720.0, 480.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Profiles, "Profiles");
+                    ui.selectable_value(&mut self.tab, Tab::Aliases, "Aliases");
+                    ui.selectable_value(&mut self.tab, Tab::Triggers, "Triggers");
+                    ui.selectable_value(&mut self.tab, Tab::General, "Input & display");
+                });
+                ui.separator();
+                match self.tab {
+                    Tab::Profiles => self.profiles(ui, settings),
+                    Tab::Aliases => self.aliases(ui, settings),
+                    Tab::Triggers => self.triggers(ui, settings),
+                    Tab::General => general(ui, settings),
+                }
+            });
+        self.open = open;
+    }
+
+    fn profiles(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(180.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("profile_list")
+                    .max_height(330.0)
+                    .show(ui, |ui| {
+                        for (index, profile) in settings.profiles.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_profile, index, &profile.name);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Add").clicked() {
+                        settings.profiles.push(Profile::new(
+                            &unique_name(settings, "New profile"),
+                            "",
+                            23,
+                        ));
+                        self.selected_profile = settings.profiles.len() - 1;
+                    }
+                    if ui.button("Duplicate").clicked()
+                        && let Some(profile) = settings.profiles.get(self.selected_profile).cloned()
+                    {
+                        let mut copy = profile;
+                        copy.name = unique_name(settings, &format!("{} copy", copy.name));
+                        settings.profiles.push(copy);
+                        self.selected_profile = settings.profiles.len() - 1;
+                    }
+                    if ui.button("Delete").clicked()
+                        && self.selected_profile < settings.profiles.len()
+                    {
+                        settings.profiles.remove(self.selected_profile);
+                        self.selected_profile = self.selected_profile.saturating_sub(1);
+                        self.scope = Scope::Global;
+                    }
+                });
+            });
+            ui.separator();
+            let Some(profile) = settings.profiles.get_mut(self.selected_profile) else {
+                ui.label("No profiles. Click Add to create one.");
+                return;
+            };
+            ui.vertical(|ui| {
+                egui::Grid::new("profile_fields")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut profile.name);
+                        ui.end_row();
+                        ui.label("Host");
+                        ui.text_edit_singleline(&mut profile.host);
+                        ui.end_row();
+                        ui.label("Port");
+                        ui.add(egui::DragValue::new(&mut profile.port).range(1..=65535));
+                        ui.end_row();
+                        ui.label("Encoding");
+                        egui::ComboBox::from_id_salt("profile_encoding")
+                            .selected_text(profile.encoding.map_or("Default", |e| e.label()))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut profile.encoding, None, "Default");
+                                for encoding in Encoding::ALL {
+                                    ui.selectable_value(
+                                        &mut profile.encoding,
+                                        Some(encoding),
+                                        encoding.label(),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Logging");
+                        ui.checkbox(
+                            &mut profile.log_sessions,
+                            "Write a log file for every session",
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                ui.weak(format!(
+                    "{} and {} belong to this profile (edit them in the Aliases/Triggers tabs).",
+                    count(profile.aliases.len(), "alias", "aliases"),
+                    count(profile.triggers.len(), "trigger", "triggers"),
+                ));
+                ui.weak("Passwords are never stored.");
+            });
+        });
+    }
+
+    /// The scope picker shared by the Aliases and Triggers tabs.
+    fn scope_picker(&mut self, ui: &mut egui::Ui, settings: &Settings) {
+        if let Scope::Profile(index) = self.scope
+            && index >= settings.profiles.len()
+        {
+            self.scope = Scope::Global;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Applies to");
+            let label = match self.scope {
+                Scope::Global => "All sessions".to_string(),
+                Scope::Profile(index) => format!("Profile: {}", settings.profiles[index].name),
+            };
+            egui::ComboBox::from_id_salt("automation_scope")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.scope, Scope::Global, "All sessions");
+                    for (index, profile) in settings.profiles.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.scope,
+                            Scope::Profile(index),
+                            format!("Profile: {}", profile.name),
+                        );
+                    }
+                });
+        });
+    }
+
+    fn aliases(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        self.scope_picker(ui, settings);
+        ui.weak("Word alias: first word matches; $1..$9 are the next words, $* all of them (appended if unused). Regex alias: $0 is the match, $1.. the groups. Use ; for several commands.");
+        ui.separator();
+        let list = match self.scope {
+            Scope::Global => &mut settings.aliases,
+            Scope::Profile(index) => &mut settings.profiles[index].aliases,
+        };
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("alias_list")
+            .max_height(300.0)
+            .show(ui, |ui| {
+                egui::Grid::new("alias_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("On");
+                        ui.strong("Pattern");
+                        ui.strong("Regex");
+                        ui.strong("Expands to");
+                        ui.label("");
+                        ui.end_row();
+                        for (index, alias) in list.iter_mut().enumerate() {
+                            ui.checkbox(&mut alias.enabled, "");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut alias.pattern).desired_width(140.0),
+                            );
+                            ui.checkbox(&mut alias.regex, "");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut alias.expansion)
+                                    .desired_width(320.0),
+                            );
+                            if ui.small_button("Delete").clicked() {
+                                remove = Some(index);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        if let Some(index) = remove {
+            list.remove(index);
+        }
+        if ui.button("Add alias").clicked() {
+            list.push(Alias::default());
+        }
+        show_errors(ui, &AliasSet::new([list.as_slice()]).errors);
+    }
+
+    fn triggers(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        self.scope_picker(ui, settings);
+        ui.weak("Triggers run on each completed line and prompt. Send may use $0..$9 (regex groups) and ;. Colors: #RRGGBB or a name like red.");
+        ui.separator();
+        let list = match self.scope {
+            Scope::Global => &mut settings.triggers,
+            Scope::Profile(index) => &mut settings.profiles[index].triggers,
+        };
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("trigger_list")
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for (index, trigger) in list.iter_mut().enumerate() {
+                    let title = if trigger.pattern.is_empty() {
+                        "(new trigger)".to_string()
+                    } else {
+                        trigger.pattern.clone()
+                    };
+                    egui::CollapsingHeader::new(title)
+                        .id_salt(("trigger", index))
+                        .default_open(trigger.pattern.is_empty())
+                        .show(ui, |ui| {
+                            egui::Grid::new(("trigger_fields", index))
+                                .num_columns(2)
+                                .show(ui, |ui| {
+                                    ui.label("Pattern");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut trigger.pattern)
+                                                .desired_width(300.0),
+                                        );
+                                        ui.checkbox(&mut trigger.regex, "Regex");
+                                        ui.checkbox(&mut trigger.ignore_case, "Ignore case");
+                                        ui.checkbox(&mut trigger.enabled, "Enabled");
+                                    });
+                                    ui.end_row();
+                                    ui.label("Send");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut trigger.send)
+                                            .desired_width(300.0),
+                                    );
+                                    ui.end_row();
+                                    ui.label("Highlight");
+                                    ui.horizontal(|ui| {
+                                        ui.label("text");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut trigger.highlight_fg)
+                                                .desired_width(80.0),
+                                        );
+                                        ui.label("background");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut trigger.highlight_bg)
+                                                .desired_width(80.0),
+                                        );
+                                    });
+                                    ui.end_row();
+                                    ui.label("Other");
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut trigger.gag, "Gag (hide line)");
+                                        ui.label("Copy to panel");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut trigger.capture)
+                                                .desired_width(100.0)
+                                                .hint_text("e.g. Chat"),
+                                        );
+                                    });
+                                    ui.end_row();
+                                });
+                            if ui.small_button("Delete trigger").clicked() {
+                                remove = Some(index);
+                            }
+                        });
+                }
+            });
+        if let Some(index) = remove {
+            list.remove(index);
+        }
+        if ui.button("Add trigger").clicked() {
+            list.push(Trigger::default());
+        }
+        show_errors(ui, &TriggerSet::new([list.as_slice()]).errors);
+    }
+}
+
+fn general(ui: &mut egui::Ui, settings: &mut Settings) {
+    egui::Grid::new("general_settings")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            let input = &mut settings.input;
+            ui.label("Command separator");
+            ui.add(egui::TextEdit::singleline(&mut input.command_separator).desired_width(40.0))
+                .on_hover_text("Splits one line into several commands. Empty to disable. Type \\; for a literal separator.");
+            ui.end_row();
+            ui.label("Echo sent commands");
+            ui.checkbox(&mut input.echo_commands, "");
+            ui.end_row();
+            ui.label("History size");
+            ui.add(egui::DragValue::new(&mut input.history_size).range(10..=10_000));
+            ui.end_row();
+
+            let look = &mut settings.appearance;
+            ui.label("Font size");
+            ui.add(egui::Slider::new(&mut look.font_size, 8.0..=32.0).step_by(1.0));
+            ui.end_row();
+            ui.label("Colors");
+            egui::ComboBox::from_id_salt("palette")
+                .selected_text(look.palette.clone())
+                .show_ui(ui, |ui| {
+                    for (name, _) in Palette::PRESETS {
+                        ui.selectable_value(&mut look.palette, name.to_string(), name);
+                    }
+                });
+            ui.end_row();
+            ui.label("Bold as bright");
+            ui.checkbox(&mut look.bold_is_bright, "");
+            ui.end_row();
+            ui.label("Default encoding");
+            egui::ComboBox::from_id_salt("default_encoding")
+                .selected_text(look.encoding.label())
+                .show_ui(ui, |ui| {
+                    for encoding in Encoding::ALL {
+                        ui.selectable_value(&mut look.encoding, encoding, encoding.label());
+                    }
+                });
+            ui.end_row();
+            ui.label("Scrollback lines");
+            ui.add(egui::DragValue::new(&mut look.scrollback_lines).range(500..=200_000));
+            ui.end_row();
+            ui.label("Side panel");
+            ui.checkbox(&mut look.show_side_panel, "Show status and capture panels");
+            ui.end_row();
+
+            let p = &mut settings.protocols;
+            ui.label("Protocols");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut p.mccp, "MCCP");
+                ui.checkbox(&mut p.gmcp, "GMCP");
+                ui.checkbox(&mut p.msdp, "MSDP");
+                ui.checkbox(&mut p.mssp, "MSSP");
+                ui.checkbox(&mut p.mxp, "MXP");
+                ui.checkbox(&mut p.charset, "CHARSET");
+            });
+            ui.end_row();
+        });
+    ui.add_space(8.0);
+    match mudforge::config::config_dir() {
+        Some(dir) => ui.weak(format!("Saved automatically to {}", dir.display())),
+        None => ui.weak("No configuration directory: settings are not saved."),
+    };
+}
+
+fn show_errors(ui: &mut egui::Ui, errors: &[String]) {
+    for error in errors {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+}
+
+fn unique_name(settings: &Settings, base: &str) -> String {
+    let taken = |name: &str| settings.profiles.iter().any(|p| p.name == name);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .expect("some name is free")
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}

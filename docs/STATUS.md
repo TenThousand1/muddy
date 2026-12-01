@@ -1,7 +1,7 @@
 # MUDforge — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.4.0` (Phase 4 MUD protocols)
+**Current version:** `v0.5.0` (Phase 5 client features)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,61 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Phase 5 — client features (`v0.5.0`)
+
+Library (`src/config/`, `src/automation/`, `src/logging.rs`):
+
+- **Settings and profiles** saved as TOML in the platform config folder
+  (`%APPDATA%\MUDforge`, `~/.config/mudforge`; `MUDFORGE_CONFIG_DIR`
+  overrides). Missing fields take defaults; a file that fails to parse is
+  moved to `settings.toml.broken` instead of being overwritten. Saved
+  automatically about a second after any change, and on exit. Passwords are
+  never stored.
+- **Aliases**: word aliases (`$1`…`$9`, `$*`, arguments appended when unused)
+  and regex aliases (`$0`, groups); nested expansion with loop limits (10
+  levels, 100 commands).
+- **Command separator** (`;` by default, `\;` for a literal one).
+- **History**: Up/Down in the command box, 500 entries, no blanks or repeats.
+- **Triggers**: plain-text or regex, optional ignore-case; send commands with
+  captures (through aliases), highlight matched text, gag lines, copy lines to
+  named capture panels. Trigger sends are rate-limited (20 per 2 s) so a
+  trigger loop cannot flood the server.
+- **Session logs**: plain-text files in `logs/`, one per session, flushed per
+  line; commands are logged as `> command`.
+
+Terminal: gagged lines stay searchable but are not shown; character-range
+restyling for highlights; finished-line tracking for triggers/logs; search.
+
+UI (`src/ui/`): session **tabs** (each with its own connection, scrollback,
+history, automation, log and panels; unread marker; status dot), profile
+picker and "Save as profile" in the connection bar, **Settings window**
+(profiles, aliases, triggers per profile or global, input & display),
+**scrollback search** (Ctrl+F, Enter/Shift+Enter, highlights, jumps to the
+match), **capture panels** in the side panel (trigger captures and GMCP
+`Comm.Channel.Text` → "Channels"), Session menu (new tab, logging, find,
+clear, close). `mudforge host port` uses a matching saved profile.
+
+Safety: while the server hides echo (passwords), input skips aliases and
+separators and is never added to history or logs.
+
+Validation: fmt and clippy `-D warnings` clean; **197 tests pass** (settings
+round-trip and broken-file handling, alias expansion/loops, separators,
+history, triggers incl. captures/highlights/rate limit, log timestamps,
+restyle, search, gags). Checked live on Windows against the demo server with
+an isolated config: profile from the command line with logging, `k rat` and
+`go` aliases, a trigger highlighting and auto-sending `heal`, a gag hiding
+odd lines of a flood, a capture panel, history recall, search jumping to and
+highlighting matches, a second tab connected in parallel, the Settings window,
+auto-save to `settings.toml`, and a log file that contains the commands but not
+the password.
+
+Known limitations:
+
+- Command history is per session and not saved between runs.
+- Triggers match single lines (no multi-line triggers); no timers, variables
+  or scripting yet (Phase 6).
+- Capture panels and search are per session; logs are plain text (no colors).
 
 ### Phase 4 — MUD protocols (`v0.4.0`)
 
@@ -140,8 +195,9 @@ return"); the command box keeps focus after Enter; Enter in Host/Port connects;
 
 1. Play-test after login on a GMCP MUD (Achaea/Aardwolf) and an MXP MUD
    (Discworld/Materia Magica); find an MSDP server to test against.
-2. Phase 5: connection profiles and settings persistence, command history,
-   multiple sessions, searchable scrollback/logs, aliases and triggers.
+2. Phase 6: Lua scripting (mlua) with trigger/alias/GMCP event hooks,
+   timers and variables.
+3. Phase 7: release builds, installers/packages for Windows and Linux.
 
 ---
 
