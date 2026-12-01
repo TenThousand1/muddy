@@ -139,11 +139,11 @@ async fn run_connection(
             result = &mut connecting => match result {
                 Ok(Ok(stream)) => break stream,
                 Ok(Err(error)) => {
-                    events.send(NetworkEvent::Disconnected(error.to_string()));
+                    events.send(NetworkEvent::Disconnected(describe_connect_error(&error, &address)));
                     return;
                 }
                 Err(_) => {
-                    events.send(NetworkEvent::Disconnected("Connection timed out".into()));
+                    events.send(NetworkEvent::Disconnected(timeout_message(&address)));
                     return;
                 }
             },
@@ -243,5 +243,95 @@ async fn session_loop(
         {
             return error.to_string();
         }
+    }
+}
+
+/// Explains a connect timeout. A firewall that drops packets (common on
+/// work networks for ports other than 23/80/443) looks exactly like this.
+fn timeout_message(address: &str) -> String {
+    format!(
+        "Connection timed out: no answer from {address} within {} seconds. \
+         The port may be blocked by a firewall or proxy on your network \
+         (common for ports other than 23, 80 and 443), or the server may be down.",
+        CONNECT_TIMEOUT.as_secs()
+    )
+}
+
+/// Turns a failed connect into a message that says what is likely wrong.
+fn describe_connect_error(error: &std::io::Error, address: &str) -> String {
+    use std::io::ErrorKind;
+    let detail = error.to_string();
+    let lower = detail.to_ascii_lowercase();
+    let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+    match error.kind() {
+        ErrorKind::ConnectionRefused => format!(
+            "Connection refused by {address}: the server is reachable but nothing is \
+             accepting connections on that port. Check the port number, or the game \
+             may be down. ({detail})"
+        ),
+        ErrorKind::TimedOut => timeout_message(address),
+        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => format!(
+            "Cannot reach {address}: no network route. Check your internet connection. ({detail})"
+        ),
+        ErrorKind::PermissionDenied => format!(
+            "Connection to {address} was blocked on this computer (firewall or security \
+             software). ({detail})"
+        ),
+        _ if lower.contains("no such host")
+            || lower.contains("lookup")
+            || lower.contains("name or service not known")
+            || lower.contains("nodename nor servname") =>
+        {
+            format!("Unknown host \"{host}\": check the spelling of the address. ({detail})")
+        }
+        _ => format!("Could not connect to {address}: {detail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn timeout_mentions_firewall_and_address() {
+        let message = timeout_message("havenmud.net:2000");
+        assert!(message.contains("havenmud.net:2000"));
+        assert!(message.contains("15 seconds"));
+        assert!(message.contains("firewall or proxy"));
+        assert_eq!(
+            describe_connect_error(&Error::from(ErrorKind::TimedOut), "x:1"),
+            timeout_message("x:1")
+        );
+    }
+
+    #[test]
+    fn refused_and_unreachable() {
+        let refused = describe_connect_error(&Error::from(ErrorKind::ConnectionRefused), "h:4000");
+        assert!(refused.starts_with("Connection refused by h:4000"));
+        assert!(refused.contains("Check the port number"));
+        let unreachable =
+            describe_connect_error(&Error::from(ErrorKind::NetworkUnreachable), "h:23");
+        assert!(unreachable.contains("Check your internet connection"));
+    }
+
+    #[test]
+    fn unknown_host() {
+        let windows = Error::other("No such host is known. (os error 11001)");
+        assert!(
+            describe_connect_error(&windows, "nope.invalid:23")
+                .starts_with("Unknown host \"nope.invalid\"")
+        );
+        let linux = Error::other("failed to lookup address information: Name or service not known");
+        assert!(describe_connect_error(&linux, "nope.invalid:23").starts_with("Unknown host"));
+    }
+
+    #[test]
+    fn other_errors_keep_detail() {
+        let other = Error::other("something odd");
+        assert_eq!(
+            describe_connect_error(&other, "h:1"),
+            "Could not connect to h:1: something odd"
+        );
     }
 }

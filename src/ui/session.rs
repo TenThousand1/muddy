@@ -376,12 +376,20 @@ impl Session {
                     self.focus_command = true;
                 }
                 NetworkEvent::Disconnected(reason) => {
+                    // Never connected (timeout, refused, unknown host) vs. a
+                    // connection that ended.
+                    let what = if self.state == ConnectionState::Connecting {
+                        "Could not connect"
+                    } else {
+                        "Disconnected"
+                    };
                     self.state = ConnectionState::Disconnected;
                     self.remote_echo = false;
                     self.protocol_status = ProtocolStatus::default();
-                    self.status = format!("Disconnected: {reason}");
+                    // The status bar gets the short part; the output gets it all.
+                    self.status = format!("{what}: {}", short_reason(&reason));
                     self.terminal.reset_stream();
-                    self.terminal.system(&format!("[Disconnected: {reason}]"));
+                    self.terminal.system(&format!("[{what}: {reason}]"));
                     self.write_log(&format!("# disconnected: {reason}"));
                     self.connection = None;
                     self.events = None;
@@ -514,5 +522,37 @@ impl Session {
 
     pub fn set_encoding(&mut self, encoding: Encoding) {
         self.terminal.set_encoding(encoding);
+    }
+}
+
+/// The first clause of a disconnect reason, for the status bar.
+fn short_reason(reason: &str) -> &str {
+    reason
+        .split([':', '.'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_reason;
+
+    #[test]
+    fn short_reasons() {
+        assert_eq!(
+            short_reason("Connection timed out: no answer from h:2000 within 15 seconds."),
+            "Connection timed out"
+        );
+        assert_eq!(
+            short_reason("Unknown host \"x\": check the spelling."),
+            "Unknown host \"x\""
+        );
+        assert_eq!(
+            short_reason("Remote host closed the connection"),
+            "Remote host closed the connection"
+        );
+        assert_eq!(short_reason(""), "");
     }
 }
