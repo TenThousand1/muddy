@@ -41,3 +41,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all-targets --locked
+
+  launch:
+    name: release build + launch smoke test (Linux, Xvfb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI build/runtime dependencies and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgl1-mesa-dev \
+            libgl1-mesa-dri xvfb
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Launch the app for 15 seconds under a virtual X display
+        env:
+          RUST_LOG: info
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WAYLAND_DISPLAY: ""
+        run: |
+          set +e
+          timeout 15 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/mudforge > launch.log 2>&1
+          code=$?
+          cat launch.log
+          # 124 = still running when timeout stopped it, i.e. it started and stayed up.
+          if [ "$code" -ne 124 ]; then
+            echo "::error::mudforge exited early with code $code"
+            exit 1
+          fi
+          echo "mudforge started and kept running under X11."
