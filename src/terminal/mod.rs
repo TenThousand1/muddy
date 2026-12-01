@@ -66,8 +66,19 @@ pub struct Terminal {
     /// typed command can be shown on the same line.
     prompt_open: bool,
     mxp: mxp::MxpState,
+    /// Numbers of server lines (output and prompts) finished since the last
+    /// [`take_finished`](Terminal::take_finished).
+    finished: Vec<u64>,
     bells: u64,
     version: u64,
+}
+
+/// A search hit: line number and character range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub line: u64,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Default for Terminal {
@@ -86,6 +97,7 @@ impl Terminal {
             current: Line::default(),
             prompt_open: false,
             mxp: mxp::MxpState::default(),
+            finished: Vec::new(),
             bells: 0,
             version: 0,
         }
@@ -289,8 +301,80 @@ impl Terminal {
     fn finish_line(&mut self, kind: LineKind) {
         let mut line = std::mem::take(&mut self.current);
         line.kind = kind;
-        self.scrollback.push(line);
+        self.push_line(line);
+        if matches!(kind, LineKind::Output | LineKind::Prompt) {
+            let number = self.first_line_number() + self.scrollback.len() as u64 - 1;
+            self.finished.push(number);
+        }
         self.prompt_open = kind == LineKind::Prompt;
+    }
+
+    fn push_line(&mut self, line: Line) {
+        self.scrollback.push(line);
+    }
+
+    /// Server lines finished since the last call, for triggers and logging.
+    pub fn take_finished(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// A line by absolute number, if still in the scrollback.
+    pub fn line(&self, number: u64) -> Option<&Line> {
+        let index = number.checked_sub(self.first_line_number())?;
+        self.lines().get(usize::try_from(index).ok()?)
+    }
+
+    /// Mutable access to a line, e.g. for trigger highlights and gags.
+    pub fn line_mut(&mut self, number: u64) -> Option<&mut Line> {
+        self.version += 1;
+        self.scrollback.get_mut(number)
+    }
+
+    /// Adds a finished line from elsewhere (capture panels).
+    pub fn append_line(&mut self, line: Line) {
+        if !self.current.is_empty() {
+            self.finish_line(LineKind::Output);
+        }
+        self.push_line(line);
+        self.prompt_open = false;
+        self.version += 1;
+    }
+
+    pub fn set_max_lines(&mut self, max_lines: usize) {
+        self.scrollback.set_max_lines(max_lines);
+        self.version += 1;
+    }
+
+    /// Finds `query` in visible finished lines and the current line, oldest
+    /// first. Plain text, optionally case-insensitive.
+    pub fn search(&self, query: &str, ignore_case: bool) -> Vec<SearchMatch> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let Ok(regex) = regex::RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(ignore_case)
+            .build()
+        else {
+            return Vec::new();
+        };
+        let first = self.first_line_number();
+        let current = (!self.current.is_empty()).then_some(&self.current);
+        let mut matches = Vec::new();
+        for (index, line) in self.lines().iter().chain(current).enumerate() {
+            if line.hidden {
+                continue;
+            }
+            let text = line.text();
+            for found in regex.find_iter(&text) {
+                let start = text[..found.start()].chars().count();
+                matches.push(SearchMatch {
+                    line: first + index as u64,
+                    start,
+                    end: start + found.as_str().chars().count(),
+                });
+            }
+        }
+        matches
     }
 }
 
@@ -476,6 +560,67 @@ mod tests {
         t.feed(b"one<br>two\x1b[1z<version>\n");
         assert_eq!(texts(&t), ["one", "two"]);
         assert_eq!(t.take_replies().len(), 1);
+    }
+
+    #[test]
+    fn finished_lines_are_tracked_for_triggers() {
+        let mut t = Terminal::default();
+        t.system("[Connected]");
+        t.feed(b"one\r\ntwo\r\nHP> ");
+        t.prompt();
+        t.echo_input("look");
+        assert_eq!(t.take_finished(), vec![1, 2, 3]);
+        assert!(t.take_finished().is_empty());
+        assert_eq!(t.line(3).unwrap().text(), "HP> look");
+        t.line_mut(1).unwrap().hidden = true;
+        assert!(t.line(1).unwrap().hidden);
+    }
+
+    #[test]
+    fn search_finds_matches_with_char_offsets() {
+        let mut t = Terminal::default();
+        t.feed("Gold coins.\r\nNo gold here, só GOLD\r\npartial gold".as_bytes());
+        let hits = t.search("gold", true);
+        assert_eq!(
+            hits,
+            vec![
+                SearchMatch {
+                    line: 0,
+                    start: 0,
+                    end: 4
+                },
+                SearchMatch {
+                    line: 1,
+                    start: 3,
+                    end: 7
+                },
+                SearchMatch {
+                    line: 1,
+                    start: 17,
+                    end: 21
+                },
+                SearchMatch {
+                    line: 2,
+                    start: 8,
+                    end: 12
+                },
+            ]
+        );
+        assert_eq!(t.search("gold", false).len(), 2);
+        t.line_mut(1).unwrap().hidden = true;
+        assert_eq!(t.search("gold", true).len(), 2);
+        assert!(t.search("", true).is_empty());
+    }
+
+    #[test]
+    fn append_line_for_capture_panels() {
+        let mut source = Terminal::default();
+        source.feed(b"\x1b[31mBob says hi\r\n");
+        let line = source.lines()[0].clone();
+        let mut panel = Terminal::new(10);
+        panel.append_line(line);
+        assert_eq!(panel.lines()[0].text(), "Bob says hi");
+        assert_eq!(panel.lines()[0].spans[0].style.fg, Color::Indexed(1));
     }
 
     #[test]

@@ -1,0 +1,51 @@
+//! Connection profiles: a named server plus its own aliases and triggers.
+
+use serde::{Deserialize, Serialize};
+
+use crate::automation::{Alias, Trigger};
+use crate::terminal::Encoding;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    /// Overrides the default text encoding for this server.
+    pub encoding: Option<Encoding>,
+    /// Write a log file for every session with this profile.
+    pub log_sessions: bool,
+    /// Used in addition to the global aliases/triggers (these come first).
+    pub aliases: Vec<Alias>,
+    pub triggers: Vec<Trigger>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "New profile".into(),
+            host: String::new(),
+            port: 23,
+            encoding: None,
+            log_sessions: false,
+            aliases: Vec::new(),
+            triggers: Vec::new(),
+        }
+    }
+}
+
+impl Profile {
+    pub fn new(name: &str, host: &str, port: u16) -> Self {
+        Self {
+            name: name.into(),
+            host: host.into(),
+            port,
+            ..Self::default()
+        }
+    }
+
+    /// `host:port`.
+    pub fn address(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}

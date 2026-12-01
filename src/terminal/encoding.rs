@@ -7,7 +7,9 @@
 
 use super::utf8::Utf8Decoder;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Encoding {
     /// UTF-8, with invalid bytes read as Latin-1.
     #[default]

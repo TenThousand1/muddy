@@ -44,7 +44,8 @@ pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GMCP_SUPPORTS: [&str; 4] = ["Char 1", "Char.Status 1", "Room 1", "Comm.Channel 1"];
 
 /// Which MUD protocols to accept. All on by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Protocols {
     pub mccp: bool,
     pub gmcp: bool,

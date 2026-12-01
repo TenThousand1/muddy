@@ -69,6 +69,8 @@ pub enum LineKind {
 pub struct Line {
     pub spans: Vec<Span>,
     pub kind: LineKind,
+    /// Gagged by a trigger: kept (for search and numbering) but not shown.
+    pub hidden: bool,
     chars: usize,
 }
 
@@ -133,6 +135,47 @@ impl Line {
         self.chars == 0
     }
 
+    /// Changes the style of characters `start..end` (character offsets),
+    /// splitting spans where needed.
+    pub fn restyle(&mut self, start: usize, end: usize, change: impl Fn(&mut Style)) {
+        let end = end.min(self.chars);
+        if start >= end {
+            return;
+        }
+        self.split_at(start);
+        self.split_at(end);
+        let mut offset = 0;
+        for span in &mut self.spans {
+            let len = span.text.chars().count();
+            if offset >= start && offset + len <= end {
+                change(&mut span.style);
+            }
+            offset += len;
+        }
+    }
+
+    /// Makes sure a span boundary falls at character `position`.
+    fn split_at(&mut self, position: usize) {
+        let mut offset = 0;
+        for index in 0..self.spans.len() {
+            let len = self.spans[index].text.chars().count();
+            if position > offset && position < offset + len {
+                let byte = self.spans[index]
+                    .text
+                    .char_indices()
+                    .nth(position - offset)
+                    .map(|(byte, _)| byte)
+                    .expect("position inside span");
+                let tail = self.spans[index].text.split_off(byte);
+                let mut second = self.spans[index].clone();
+                second.text = tail;
+                self.spans.insert(index + 1, second);
+                return;
+            }
+            offset += len;
+        }
+    }
+
     /// The text without styling.
     pub fn text(&self) -> String {
         self.spans.iter().map(|span| span.text.as_str()).collect()
@@ -170,6 +213,21 @@ impl Scrollback {
 
     pub fn last_mut(&mut self) -> Option<&mut Line> {
         self.lines.back_mut()
+    }
+
+    /// The line with this absolute number (see
+    /// [`first_line_number`](Self::first_line_number)), if still kept.
+    pub fn get_mut(&mut self, number: u64) -> Option<&mut Line> {
+        let index = number.checked_sub(self.dropped)?;
+        self.lines.get_mut(usize::try_from(index).ok()?)
+    }
+
+    pub fn set_max_lines(&mut self, max_lines: usize) {
+        self.max_lines = max_lines.max(1);
+        while self.lines.len() > self.max_lines {
+            self.lines.pop_front();
+            self.dropped += 1;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -235,6 +293,52 @@ mod tests {
         line.pop();
         line.pop();
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn restyle_splits_spans() {
+        let mut line = Line::default();
+        line.push_str("hello ", Style::default());
+        line.push_str(
+            "wörld",
+            Style {
+                italic: true,
+                ..Style::default()
+            },
+        );
+        line.restyle(4, 8, |style| style.bold = true);
+        let parts: Vec<(&str, bool, bool)> = line
+            .spans
+            .iter()
+            .map(|s| (s.text.as_str(), s.style.bold, s.style.italic))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("hell", false, false),
+                ("o ", true, false),
+                ("wö", true, true),
+                ("rld", false, true)
+            ]
+        );
+        assert_eq!(line.text(), "hello wörld");
+        line.restyle(5, 99, |style| style.underline = true);
+        line.restyle(3, 3, |style| style.dim = true);
+        assert!(line.spans.iter().all(|s| !s.style.dim));
+    }
+
+    #[test]
+    fn scrollback_get_by_number() {
+        let mut scrollback = Scrollback::new(2);
+        for n in 0..4 {
+            let mut line = Line::default();
+            line.push_str(&n.to_string(), Style::default());
+            scrollback.push(line);
+        }
+        assert!(scrollback.get_mut(1).is_none());
+        assert_eq!(scrollback.get_mut(3).unwrap().text(), "3");
+        scrollback.set_max_lines(1);
+        assert_eq!(scrollback.first_line_number(), 3);
     }
 
     #[test]
