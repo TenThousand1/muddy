@@ -63,30 +63,25 @@ impl MudForgeApp {
         }
         app.sessions[0].rebuild_automation(&app.settings);
         let first = &mut app.sessions[0];
-        match connect_to {
-            Some((host, port)) => {
-                // A saved profile for this address brings its aliases,
-                // triggers and logging along.
-                let profile = app
-                    .settings
-                    .profiles
-                    .iter()
-                    .find(|p| p.host.eq_ignore_ascii_case(&host) && p.port.to_string() == port);
-                match profile {
-                    Some(profile) => first.use_profile(profile),
-                    None => {
-                        first.host = host;
-                        first.port = port;
-                    }
-                }
-                app.connect_active();
-            }
-            None => {
-                if let Some(profile) = app.settings.profiles.first() {
-                    first.use_profile(profile);
-                    first.name = "New session".into();
+        // Without an address the tab starts blank (Quick connect); the
+        // fields show example text until something is typed or a profile
+        // is picked.
+        if let Some((host, port)) = connect_to {
+            // A saved profile for this address brings its aliases,
+            // triggers and logging along.
+            let profile = app
+                .settings
+                .profiles
+                .iter()
+                .find(|p| p.host.eq_ignore_ascii_case(&host) && p.port.to_string() == port);
+            match profile {
+                Some(profile) => first.use_profile(profile),
+                None => {
+                    first.host = host;
+                    first.port = port;
                 }
             }
+            app.connect_active();
         }
         app
     }
@@ -102,10 +97,6 @@ impl MudForgeApp {
 
     fn new_tab(&mut self) {
         let mut session = Session::new("New session");
-        if let Some(profile) = self.settings.profiles.first() {
-            session.use_profile(profile);
-            session.name = "New session".into();
-        }
         session.rebuild_automation(&self.settings);
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
@@ -308,15 +299,33 @@ impl MudForgeApp {
                         }
                     });
             });
+            // Example text shows while a field is empty and not focused, so
+            // clicking into it gives a truly blank field.
+            let host_id = egui::Id::new("host_input");
+            let port_id = egui::Id::new("port_input");
+            let example = |id: egui::Id, text: &'static str| {
+                if ui.memory(|m| m.has_focus(id)) {
+                    ""
+                } else {
+                    text
+                }
+            };
+            let (host_hint, port_hint) = (example(host_id, "localhost"), example(port_id, "4000"));
             ui.label("Host");
             let host = ui.add_enabled(
                 editable,
-                egui::TextEdit::singleline(&mut session.host).desired_width(170.0),
+                egui::TextEdit::singleline(&mut session.host)
+                    .id(host_id)
+                    .hint_text(host_hint)
+                    .desired_width(170.0),
             );
             ui.label("Port");
             let port = ui.add_enabled(
                 editable,
-                egui::TextEdit::singleline(&mut session.port).desired_width(55.0),
+                egui::TextEdit::singleline(&mut session.port)
+                    .id(port_id)
+                    .hint_text(port_hint)
+                    .desired_width(55.0),
             );
             if host.changed() || port.changed() {
                 // Typing a different address leaves the profile.

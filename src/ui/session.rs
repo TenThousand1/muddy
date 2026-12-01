@@ -131,7 +131,7 @@ impl Session {
             name: name.into(),
             profile: None,
             host: String::new(),
-            port: "23".into(),
+            port: String::new(),
             command: String::new(),
             history: History::default(),
             terminal: Terminal::default(),
@@ -207,15 +207,22 @@ impl Session {
         settings: &Settings,
         window_size: (u16, u16),
     ) {
-        let Ok(port) = self.port.trim().parse::<u16>() else {
-            self.status = "Port must be a number between 1 and 65535".into();
-            return;
-        };
         let host = self.host.trim().to_string();
-        if host.is_empty() || port == 0 {
-            self.status = "Enter a host and valid port".into();
+        if host.is_empty() {
+            self.status = "Enter a host (e.g. aardmud.org) or pick a profile".into();
             return;
         }
+        if self.port.trim().is_empty() {
+            self.status = "Enter a port (MUDs often use 23 or 4000)".into();
+            return;
+        }
+        let port = match self.port.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => {
+                self.status = "Port must be a number between 1 and 65535".into();
+                return;
+            }
+        };
         self.name = match self.profile(settings) {
             Some(profile) => profile.name.clone(),
             None => format!("{host}:{port}"),
