@@ -1,11 +1,13 @@
+mod terminal_view;
+
 use eframe::egui;
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use mudforge::network::{self, ConnectionHandle, NetworkEvent};
 use mudforge::telnet::TelnetConfig;
-
-const MAX_LINES: usize = 5000;
+use mudforge::terminal::{Palette, Terminal};
+use terminal_view::TerminalView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
@@ -20,7 +22,8 @@ pub struct MudForgeApp {
     host: String,
     port: String,
     command: String,
-    output: VecDeque<String>,
+    terminal: Terminal,
+    view: TerminalView,
     connection: Option<ConnectionHandle>,
     events: Option<mpsc::UnboundedReceiver<NetworkEvent>>,
     state: ConnectionState,
@@ -33,14 +36,20 @@ pub struct MudForgeApp {
 }
 
 impl MudForgeApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, runtime: tokio::runtime::Handle) -> Self {
-        Self {
+    /// `connect_to` (host, port) connects immediately, e.g. from the command line.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        runtime: tokio::runtime::Handle,
+        connect_to: Option<(String, String)>,
+    ) -> Self {
+        let mut app = Self {
             runtime,
             ctx: cc.egui_ctx.clone(),
             host: "localhost".into(),
             port: "4000".into(),
             command: String::new(),
-            output: VecDeque::new(),
+            terminal: Terminal::default(),
+            view: TerminalView::default(),
             connection: None,
             events: None,
             state: ConnectionState::Disconnected,
@@ -48,19 +57,13 @@ impl MudForgeApp {
             status: "Not connected".into(),
             window_size: TelnetConfig::default().window_size,
             focus_command: false,
+        };
+        if let Some((host, port)) = connect_to {
+            app.host = host;
+            app.port = port;
+            app.start_connection();
         }
-    }
-
-    fn append_text(&mut self, text: &str) {
-        for part in text.split_inclusive('\n') {
-            let line = part.trim_end_matches(['\r', '\n']);
-            if !line.is_empty() {
-                self.output.push_back(line.to_string());
-            }
-        }
-        while self.output.len() > MAX_LINES {
-            self.output.pop_front();
-        }
+        app
     }
 
     fn start_connection(&mut self) {
@@ -73,14 +76,18 @@ impl MudForgeApp {
             return;
         }
 
+        let host = self.host.trim().to_string();
         let ctx = self.ctx.clone();
         let config = TelnetConfig {
             window_size: self.window_size,
             ..TelnetConfig::default()
         };
+        self.terminal.reset_stream();
+        self.terminal
+            .system(&format!("[Connecting to {host}:{port}...]"));
         let (handle, events) = network::connect(
             &self.runtime,
-            self.host.trim().to_string(),
+            host,
             port,
             config,
             Arc::new(move || ctx.request_repaint()),
@@ -89,7 +96,6 @@ impl MudForgeApp {
         self.events = Some(events);
         self.state = ConnectionState::Connecting;
         self.remote_echo = false;
-        self.output.clear();
     }
 
     fn disconnect(&mut self) {
@@ -100,7 +106,7 @@ impl MudForgeApp {
         self.state = ConnectionState::Disconnected;
         self.remote_echo = false;
         self.status = "Disconnected by user".into();
-        self.append_text("[Disconnected by user]");
+        self.terminal.system("[Disconnected by user]");
     }
 
     fn send_command(&mut self) {
@@ -110,9 +116,9 @@ impl MudForgeApp {
             return;
         };
         match connection.send_line(command.clone()) {
-            Ok(()) if !self.remote_echo => self.append_text(&format!("> {command}")),
+            Ok(()) if !self.remote_echo => self.terminal.echo_input(&command),
             Ok(()) => {}
-            Err(error) => self.append_text(&format!("[send error] {error}")),
+            Err(error) => self.terminal.system(&format!("[Send failed: {error}]")),
         }
     }
 
@@ -128,48 +134,64 @@ impl MudForgeApp {
                 NetworkEvent::Connected => {
                     self.state = ConnectionState::Connected;
                     self.status = format!("Connected to {}:{}", self.host.trim(), self.port.trim());
-                    self.append_text("[Connected]");
+                    self.terminal.system("[Connected]");
                     self.focus_command = true;
                 }
                 NetworkEvent::Disconnected(reason) => {
                     self.state = ConnectionState::Disconnected;
                     self.remote_echo = false;
                     self.status = format!("Disconnected: {reason}");
-                    self.append_text(&format!("[Disconnected: {reason}]"));
+                    self.terminal.reset_stream();
+                    self.terminal.system(&format!("[Disconnected: {reason}]"));
                     self.connection = None;
                     self.events = None;
                 }
-                NetworkEvent::Data(text) => self.append_text(&text),
-                // Prompts are not rendered specially until the terminal engine
-                // has a line buffer (Phase 3).
-                NetworkEvent::Prompt => {}
+                NetworkEvent::Data(bytes) => self.terminal.feed(&bytes),
+                NetworkEvent::Prompt => self.terminal.prompt(),
                 NetworkEvent::RemoteEcho(on) => self.remote_echo = on,
                 NetworkEvent::Status(status) => self.status = status,
             }
         }
     }
 
-    /// Measures the output area in monospace character cells and reports
-    /// changes to the server (NAWS).
-    fn update_window_size(&mut self, ui: &egui::Ui) {
-        let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let sample = ui
-            .painter()
-            .layout_no_wrap("MMMMMMMMMM".into(), font, egui::Color32::WHITE);
-        let char_width = (sample.size().x / 10.0).max(1.0);
-        let line_height = (sample.size().y + ui.spacing().item_spacing.y).max(1.0);
-        let available = ui.available_size();
-        let to_cells = |pixels: f32, cell: f32| (pixels / cell).floor().clamp(1.0, 1000.0) as u16;
-        let size = (
-            to_cells(available.x, char_width),
-            to_cells(available.y, line_height),
-        );
+    fn report_window_size(&mut self, size: (u16, u16)) {
         if size != self.window_size {
             self.window_size = size;
             if let Some(connection) = &self.connection {
                 let _ = connection.set_window_size(size.0, size.1);
             }
         }
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("View", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.view.font_size, 8.0..=32.0)
+                    .step_by(1.0)
+                    .text("Font size"),
+            );
+            ui.separator();
+            ui.label("Colors");
+            for (name, preset) in Palette::PRESETS {
+                let bold_is_bright = self.view.palette.bold_is_bright;
+                let palette = Palette {
+                    bold_is_bright,
+                    ..preset()
+                };
+                if ui.radio(self.view.palette == palette, name).clicked() {
+                    self.view.palette = palette;
+                }
+            }
+            ui.checkbox(
+                &mut self.view.palette.bold_is_bright,
+                "Show bold colors as bright",
+            );
+            ui.separator();
+            if ui.button("Clear scrollback").clicked() {
+                self.terminal.clear();
+                ui.close();
+            }
+        });
     }
 }
 
@@ -181,6 +203,8 @@ impl eframe::App for MudForgeApp {
 
         egui::TopBottomPanel::top("connection_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                self.view_menu(ui);
+                ui.separator();
                 ui.label("Host");
                 let host = ui.add_enabled(
                     editable,
@@ -223,6 +247,7 @@ impl eframe::App for MudForgeApp {
                     connected,
                     egui::TextEdit::singleline(&mut self.command)
                         .password(self.remote_echo)
+                        .font(egui::TextStyle::Monospace)
                         .desired_width(ui.available_width() - 60.0)
                         .hint_text(if self.remote_echo {
                             "Hidden input (server echo)"
@@ -238,23 +263,20 @@ impl eframe::App for MudForgeApp {
                     self.send_command();
                     self.focus_command = true;
                 }
-                if self.focus_command {
+                // Typing goes to the command line unless another widget
+                // (host/port box, menu) has focus, as in other MUD clients.
+                let nothing_focused = ui.memory(|m| m.focused().is_none());
+                if connected && (self.focus_command || nothing_focused) {
                     response.request_focus();
                     self.focus_command = false;
                 }
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.update_window_size(ui);
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for line in &self.output {
-                        ui.label(egui::RichText::new(line).monospace());
-                    }
-                });
-        });
+        let size = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| self.view.show(ui, &self.terminal))
+            .inner;
+        self.report_window_size(size);
     }
 }

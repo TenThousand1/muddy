@@ -43,7 +43,7 @@ jobs:
       - run: cargo test --all-targets --locked
 
   launch:
-    name: release build + launch smoke test (Linux, Xvfb)
+    name: release build + live session smoke test (Linux, Xvfb)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,20 +55,26 @@ jobs:
             libgl1-mesa-dri xvfb
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
-      - name: Launch the app for 15 seconds under a virtual X display
+      - run: cargo build --release --locked --bin mudforge --example demo_server
+      - name: Launch the app under a virtual X display, connected to the demo server
         env:
           RUST_LOG: info
           LIBGL_ALWAYS_SOFTWARE: "1"
           WAYLAND_DISPLAY: ""
         run: |
+          ./target/release/examples/demo_server 4000 > server.log 2>&1 &
+          sleep 1
           set +e
-          timeout 15 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/mudforge > launch.log 2>&1
+          timeout 15 xvfb-run -a -s "-screen 0 1280x800x24"             ./target/release/mudforge 127.0.0.1 4000 > launch.log 2>&1
           code=$?
-          cat launch.log
+          set -e
+          echo "--- client log"; cat launch.log
+          echo "--- demo server log"; cat server.log
           # 124 = still running when timeout stopped it, i.e. it started and stayed up.
           if [ "$code" -ne 124 ]; then
             echo "::error::mudforge exited early with code $code"
             exit 1
           fi
-          echo "mudforge started and kept running under X11."
+          grep -q "client terminal type: MUDFORGE" server.log             || { echo "::error::client did not complete TTYPE negotiation"; exit 1; }
+          grep -q "client window size:" server.log             || { echo "::error::client did not send NAWS"; exit 1; }
+          echo "mudforge ran under X11 and negotiated with the demo server."

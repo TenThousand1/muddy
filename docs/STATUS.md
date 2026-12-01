@@ -1,30 +1,67 @@
-# MUDforge — Baseline Status Report
+# MUDforge — Status Report
 
 **Date:** 2026-12-01
-**Snapshot:** tag `v0.1.0` (initial import of the ChatGPT-generated starter)
-**Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11
+**Current version:** `v0.3.0` (Phase 3 terminal engine)
+**Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
+Ubuntu and Windows
 
-This report records the actual state of the starter project before any
-development work, so later changes can be measured against it. The project
-specification lives in [HANDOFF.md](HANDOFF.md).
+Progress by phase is listed newest first, followed by the original baseline
+report for the starter project (`v0.1.0`). The project specification lives in
+[HANDOFF.md](HANDOFF.md); design decisions in [DECISIONS.md](DECISIONS.md).
 
 ---
 
 ## Progress since baseline
 
-### Phase 1 wrap-up + Phase 2 Telnet engine (branch `phase-2-telnet`)
+### Phase 3 — terminal engine (`v0.3.0`)
+
+New `src/terminal/` (no GUI dependency):
+
+- `utf8.rs` — incremental UTF-8 decoder; characters split across reads survive
+- `parser.rs` — ANSI/ECMA-48 parser: SGR, plus CSI/OSC/DCS recognized and skipped
+- `formatting.rs` — `Style`/`Color`: 16, 256 and truecolor (`;` and `:` forms),
+  bold, dim, italic, underline, blink, inverse, hidden, strikethrough
+- `palette.rs` — color resolution, bold-as-bright, presets (MUDforge, xterm)
+- `buffer.rs` — styled lines and a 10 000-line scrollback
+- `mod.rs` — `Terminal`: line assembly across reads, blank lines kept, tabs,
+  backspace, GA/EOR prompts, commands echoed after the prompt, client messages
+
+UI (`src/ui/terminal_view.rs`): styled rendering with terminal-style hard
+wrapping at the column count reported via NAWS; only visible rows are laid
+out. Text is selectable. View menu: font size, palette, bold-as-bright, clear.
+The command box takes keyboard focus whenever nothing else has it.
+`mudforge <host> [port]` connects on startup. `examples/demo_server.rs` is a
+local test MUD (colors, UTF-8, prompts, masked password, a 2000-line flood).
+
+Validation: fmt and clippy `-D warnings` clean; **101 tests pass** (87 unit,
+6 Telnet fragmentation, 4 terminal fragmentation/pipeline, 4 mock-server
+integration). Checked visually on Windows against the demo server (screenshots
+of colors, wrapping, prompts, password masking, flood). CI runs the release
+build on Linux under Xvfb connected to the demo server and checks TTYPE and
+NAWS were negotiated.
+
+Known limitations:
+
+- Bold is shown as a brighter color only; egui's built-in monospace font has
+  no bold weight. Blink is not animated.
+- Characters missing from egui's fonts (some emoji) show as a fallback glyph.
+- Cursor movement / screen clearing sequences are ignored (log-style display).
+- Non-UTF-8 servers (Latin-1/CP437) will show U+FFFD; needs CHARSET/encoding
+  selection.
+- Search, logging, settings persistence: later phases.
+
+### Phase 1 wrap-up + Phase 2 Telnet engine (`v0.2.0`)
 
 Validation: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 clean; **49 tests pass** (39 unit, 6 fragmentation, 4 mock-server
-integration); GUI launches on Windows. Not yet run against a live MUD or on
-Linux (CI covers the Linux build once pushed).
+integration); GUI launches on Windows and under Xvfb on Linux (CI).
 
 | Baseline item | Status |
 |---|---|
 | 4. Negotiation loop protection | **Fixed** — RFC 1143 Q method ([DECISIONS D4](DECISIONS.md)) |
 | 5. Repeated Connect while connecting | **Fixed** — Connecting state with Cancel button |
 | 6. Subnegotiation payloads discarded | **Fixed** — parsed, TTYPE handled, others passed through as events |
-| 7. GA / EOR swallowed | **Fixed** — emitted as `Prompt` events (UI does not use them yet) |
+| 7. GA / EOR swallowed | **Fixed** — emitted as `Prompt` events, used by the terminal (v0.3.0) |
 | 8. No outgoing encoder | **Fixed** — `telnet/encoder.rs`, all output IAC-escaped |
 | 9. CR NUL handling | **Fixed** |
 | 10. TTYPE, NAWS, ECHO, SGA | **Done** — EOR too; ECHO masks the input box |
@@ -32,12 +69,12 @@ Linux (CI covers the Linux build once pushed).
 | 13. Telnet inside `network/` | **Fixed** — `src/telnet/`, no I/O, library crate |
 | 16. 50 ms repaint polling | **Fixed** — network task wakes the UI via a callback |
 | 18. Unused `anyhow`, no `rust-version`, no CI | **Fixed** — removed, `1.88`, GitHub Actions |
-| 1–3. Line splitting, UTF-8 across reads, blank lines | Open — Phase 3 terminal engine |
-| 10. BINARY, CHARSET, MCCP, GMCP, MSDP, MXP | Open — deferred, see DECISIONS |
-| 11. ANSI shown raw | Open — Phase 3 |
-| 14. Network sends `String` | Open — Phase 3 |
+| 1–3. Line splitting, UTF-8 across reads, blank lines | **Fixed** in v0.3.0 |
+| 11. ANSI shown raw | **Fixed** in v0.3.0 |
+| 14. Network sends `String` | **Fixed** in v0.3.0 — sends bytes |
+| 17. One label per line render | **Fixed** in v0.3.0 — visible rows only |
+| 10. BINARY, CHARSET, MCCP, GMCP, MSDP, MXP | Open — Phase 4, see DECISIONS |
 | 15. Unbounded channels | Open — accepted for now |
-| 17. One label per line render | Open — Phase 3 |
 
 Other changes: blank command lines are now sent (MUDs use them for "press
 return"); the command box keeps focus after Enter; Enter in Host/Port connects;
@@ -45,9 +82,9 @@ return"); the command box keeps focus after Enter; Enter in Host/Port connects;
 
 ### Next
 
-1. Try against a few live MUDs; fix anything negotiation turns up.
-2. Phase 3: `src/terminal/` with an incremental UTF-8 decoder and a line
-   buffer (fixes 1–3, uses `Prompt`), then the ANSI parser and styled output.
+1. Try against a few live MUDs; fix anything that turns up.
+2. Phase 4: MCCP2 compression first (most MUDs offer it), then GMCP, MSDP,
+   MXP; CHARSET with a Latin-1 fallback.
 
 ---
 

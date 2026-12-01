@@ -27,8 +27,10 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum NetworkEvent {
     Status(String),
     Connected,
-    /// Server text, decoded as UTF-8 (lossy) for now.
-    Data(String),
+    /// Server output bytes with Telnet removed. Text decoding (UTF-8, ANSI)
+    /// is the terminal engine's job, so a character split across reads is
+    /// not corrupted here.
+    Data(Vec<u8>),
     /// The server marked the end of a prompt (Telnet GA/EOR).
     Prompt,
     /// Server-side echo changed; `true` means hide typed input.
@@ -186,9 +188,7 @@ async fn session_loop(
                 Ok(count) => {
                     for event in session.receive(&buffer[..count]) {
                         match event {
-                            SessionEvent::Data(bytes) => events.send(NetworkEvent::Data(
-                                String::from_utf8_lossy(&bytes).into_owned(),
-                            )),
+                            SessionEvent::Data(bytes) => events.send(NetworkEvent::Data(bytes)),
                             SessionEvent::Prompt => events.send(NetworkEvent::Prompt),
                             SessionEvent::RemoteEcho(on) => events.send(NetworkEvent::RemoteEcho(on)),
                             SessionEvent::OptionChanged(_) => {}

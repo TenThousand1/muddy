@@ -11,8 +11,15 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   - RFC 1143 option negotiation (no negotiation loops)
   - ECHO (password masking), SGA, EOR/GA prompt markers,
     TERMINAL-TYPE (MTTS cycling) and NAWS (window size follows the output area)
-- Command input with Enter-to-send, bounded scrollback
-- Unit tests, chunking/fragmentation tests and mock-server integration tests
+- Terminal engine written from scratch (`src/terminal/`):
+  - incremental UTF-8 and ANSI parsing, independent of read boundaries
+  - 16 / 256 / truecolor, bold-as-bright, dim, italic, underline,
+    strikethrough, inverse, hidden
+  - line assembly, prompts (GA/EOR) with your command echoed after them
+- Styled output with terminal-style wrapping, 10 000-line scrollback,
+  selectable text; View menu for font size and color palette
+- Command input with Enter-to-send; typing always goes to the command line
+- Unit, fragmentation, pipeline and mock-server integration tests
 
 See [docs/STATUS.md](docs/STATUS.md) for what is not done yet.
 
@@ -23,11 +30,15 @@ src/
 ├── lib.rs          library crate: everything testable without the GUI
 ├── main.rs         desktop app entry point
 ├── telnet/         protocol engine (no I/O): decoder, encoder, negotiation, session
+├── terminal/       UTF-8, ANSI parser, styles, palette, scrollback (no GUI)
 ├── network/        Tokio connection task, talks to the app through channels
-└── ui/             egui application
+└── ui/             egui application (terminal_view.rs renders the terminal)
 tests/
-├── telnet_tests.rs       fragmentation tests (every split point, every chunk size)
+├── telnet_tests.rs       Telnet fragmentation (every split point, every chunk size)
+├── terminal_tests.rs     terminal fragmentation and Telnet-to-terminal pipeline
 └── integration_tests.rs  real TCP against a local mock server
+examples/
+└── demo_server.rs        local test MUD for trying the client
 ```
 
 ## Documentation
@@ -41,11 +52,22 @@ tests/
 Requires Rust 1.88 or newer.
 
 ```sh
-cargo run
+cargo run --release                    # start the client
+cargo run --release -- aardmud.org 23  # start and connect (port defaults to 23)
 cargo test
 ```
 
 Set `RUST_LOG=debug` to see Telnet negotiation in the log.
+
+### Try it without a real MUD
+
+```sh
+cargo run --example demo_server        # terminal 1: test MUD on 127.0.0.1:4000
+cargo run --release -- localhost 4000  # terminal 2
+```
+
+It shows a color/UTF-8 test card, a prompt, a masked password, and the
+commands `colors`, `long`, `spam` and `quit`.
 
 On Linux, eframe needs the X11/Wayland development packages. On Debian/Ubuntu:
 
@@ -54,10 +76,12 @@ sudo apt-get install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
   libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 ```
 
-CI (GitHub Actions) runs rustfmt, clippy and the tests on Windows and Linux.
+CI (GitHub Actions) runs rustfmt, clippy and the tests on Windows and Linux,
+and runs the release build on Linux under Xvfb connected to the demo server.
 
 ## Current limitations
 
-ANSI escape sequences are displayed as raw text, server text is split into
-lines per network read, and MCCP, GMCP, MSDP, MXP, CHARSET, profiles and
-scripting are not implemented yet.
+Bold text is shown as a brighter color (no bold font weight yet); cursor
+movement sequences are ignored; only UTF-8 servers are supported. MCCP, GMCP,
+MSDP, MXP, CHARSET, search, logging, profiles and scripting are not
+implemented yet.

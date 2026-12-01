@@ -100,15 +100,15 @@ async fn negotiates_text_and_commands_end_to_end() {
         .write_all(b"Hello, adventurer\r\nPassword: \xff\xf9")
         .await
         .unwrap();
-    let mut text = String::new();
+    let mut text = Vec::new();
     loop {
         match next_significant(&mut events).await {
-            NetworkEvent::Data(data) => text.push_str(&data),
+            NetworkEvent::Data(data) => text.extend(data),
             NetworkEvent::Prompt => break,
             other => panic!("unexpected event {other:?}"),
         }
     }
-    assert_eq!(text, "Hello, adventurer\r\nPassword: ");
+    assert_eq!(text, b"Hello, adventurer\r\nPassword: ");
 
     // Commands from the client are CR LF terminated.
     client.send_line("secret").unwrap();

@@ -130,6 +130,87 @@ anyway.
 
 ---
 
+## D8. Terminal engine owns text decoding; the network sends bytes
+
+**Date:** 2026-12-01
+
+**Decision:** `NetworkEvent::Data` carries raw bytes (Telnet removed). The UI
+thread feeds them to a `Terminal` (`src/terminal/`), which runs UTF-8
+decoding, ANSI parsing, SGR styling and line assembly, each stage its own
+module and each stateful across calls.
+
+**Why:** Decoding per network read corrupted characters and escape sequences
+split across reads. Keeping each stage separate follows the spec (Telnet,
+ANSI and rendering are separate stages) and makes every stage testable with
+byte slices.
+
+---
+
+## D9. Log-style terminal, not a screen emulator
+
+**Date:** 2026-12-01
+
+**Decision:** The terminal is an append-only list of styled lines. SGR is
+honored; cursor movement, erase and scroll-region sequences are parsed and
+ignored. CR is ignored (MUDs send CR LF or LF CR); BS deletes the previous
+character; TAB expands to 8-column stops; BEL is counted.
+
+**Why:** MUD output is a scrolling log, and a full VT100 screen model would
+add complexity with little benefit. Revisit if a MUD needs full-screen modes.
+
+---
+
+## D10. Styles store colors as the server sent them
+
+**Date:** 2026-12-01
+
+**Decision:** `Style` keeps `Color::Default` / `Indexed(n)` / `Rgb(..)`.
+The `Palette` maps them to RGB at render time, including bold-as-bright,
+dim, inverse and hidden.
+
+**Why:** Changing the palette (or the bold-as-bright option) recolors the
+whole scrollback instantly, and stored lines stay small.
+
+**Default palette:** "MUDforge", the standard ANSI hues brightened for a
+dark background (xterm's blue is hard to read on black). "xterm" is available
+in the View menu.
+
+---
+
+## D11. Prompts and local echo
+
+**Date:** 2026-12-01
+
+**Decision:** GA/EOR finishes the partial line as a `Prompt` line. A command
+the user sends is appended to that prompt line (in a distinct color) if no
+output arrived since; otherwise it gets its own line. A partial line without
+GA/EOR (e.g. `Name: `) also receives the echo. While the server echoes (ECHO
+on), nothing is echoed locally.
+
+**Why:** Matches how established MUD clients display commands, and keeps
+prompts visible in the scrollback.
+
+---
+
+## D12. Terminal-style hard wrapping and viewport rendering
+
+**Date:** 2026-12-01
+
+**Decision:** Lines wrap at exactly the column count (the same number sent to
+the server via NAWS), breaking mid-word like a terminal. Every visual row has
+the same height, so the scroll height is computed arithmetically and only
+visible rows are laid out (`ScrollArea::show_rows`).
+
+**Why:** Word wrapping makes row heights depend on layout, which would mean
+re-laying out every line on each resize; with 10 000 lines that makes
+resizing slow. Most MUDs wrap to the NAWS width themselves, so hard wrapping
+rarely splits words in practice.
+
+**Cost:** Characters wider than one cell (CJK, some emoji) can make a row
+slightly longer than the window.
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY and CHARSET** are refused for now. UTF-8 is assumed. CHARSET belongs
@@ -137,5 +218,6 @@ anyway.
 - **MCCP** needs the decoder to stop exactly after `IAC SB MCCP2 IAC SE` so the
   rest of the read can be decompressed. The decoder currently consumes whole
   chunks; it will need a "stop after this event" hook when MCCP is added.
-- **Line assembly and UTF-8 decoding across reads** belong to the terminal
-  engine (Phase 3), not to the Telnet layer.
+- **Bold font weight**: egui ships no bold monospace font; bold is shown via
+  bright colors. Bundling a bold font is possible later.
+- **Non-UTF-8 encodings** (Latin-1, CP437) wait for CHARSET support.
