@@ -87,11 +87,15 @@ impl MudData {
         if !gauges.is_empty() {
             for (label, current, max) in gauges {
                 let fraction = (current / max).clamp(0.0, 1.0) as f32;
-                ui.add(egui::ProgressBar::new(fraction).text(format!(
+                let mut bar = egui::ProgressBar::new(fraction).text(format!(
                     "{label}  {} / {}",
                     fmt_number(current),
                     fmt_number(max)
-                )));
+                ));
+                if let Some(color) = gauge_color(&label) {
+                    bar = bar.fill(color);
+                }
+                ui.add(bar);
             }
             ui.separator();
         }
@@ -114,6 +118,15 @@ fn gauge_rank(name: &str) -> u8 {
         "ep" | "endurance" | "moves" | "mv" | "movement" | "stamina" => 2,
         "wp" | "willpower" => 3,
         _ => 4,
+    }
+}
+
+/// Bar color: health red, mana purple; `None` keeps the theme's blue.
+fn gauge_color(name: &str) -> Option<egui::Color32> {
+    match gauge_rank(name) {
+        0 => Some(egui::Color32::from_rgb(180, 40, 40)),
+        1 => Some(egui::Color32::from_rgb(120, 60, 170)),
+        _ => None,
     }
 }
 
@@ -215,6 +228,22 @@ mod tests {
         );
         let names: Vec<String> = data.gauges().into_iter().map(|g| g.0).collect();
         assert_eq!(names, ["HP", "MP", "EP", "WP", "XP"]);
+    }
+
+    #[test]
+    fn gauge_colors() {
+        assert_eq!(
+            gauge_color("HP"),
+            Some(egui::Color32::from_rgb(180, 40, 40))
+        );
+        assert_eq!(gauge_color("HEALTH"), gauge_color("HP"));
+        assert_eq!(
+            gauge_color("MANA"),
+            Some(egui::Color32::from_rgb(120, 60, 170))
+        );
+        assert_eq!(gauge_color("MP"), gauge_color("MANA"));
+        assert_eq!(gauge_color("EP"), None);
+        assert_eq!(gauge_color("MOVES"), None);
     }
 
     #[test]
