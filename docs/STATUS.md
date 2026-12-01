@@ -10,6 +10,49 @@ specification lives in [HANDOFF.md](HANDOFF.md).
 
 ---
 
+## Progress since baseline
+
+### Phase 1 wrap-up + Phase 2 Telnet engine (branch `phase-2-telnet`)
+
+Validation: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
+clean; **49 tests pass** (39 unit, 6 fragmentation, 4 mock-server
+integration); GUI launches on Windows. Not yet run against a live MUD or on
+Linux (CI covers the Linux build once pushed).
+
+| Baseline item | Status |
+|---|---|
+| 4. Negotiation loop protection | **Fixed** — RFC 1143 Q method ([DECISIONS D4](DECISIONS.md)) |
+| 5. Repeated Connect while connecting | **Fixed** — Connecting state with Cancel button |
+| 6. Subnegotiation payloads discarded | **Fixed** — parsed, TTYPE handled, others passed through as events |
+| 7. GA / EOR swallowed | **Fixed** — emitted as `Prompt` events (UI does not use them yet) |
+| 8. No outgoing encoder | **Fixed** — `telnet/encoder.rs`, all output IAC-escaped |
+| 9. CR NUL handling | **Fixed** |
+| 10. TTYPE, NAWS, ECHO, SGA | **Done** — EOR too; ECHO masks the input box |
+| 12. Untyped decoder output | **Fixed** — typed `TelnetEvent`s |
+| 13. Telnet inside `network/` | **Fixed** — `src/telnet/`, no I/O, library crate |
+| 16. 50 ms repaint polling | **Fixed** — network task wakes the UI via a callback |
+| 18. Unused `anyhow`, no `rust-version`, no CI | **Fixed** — removed, `1.88`, GitHub Actions |
+| 1–3. Line splitting, UTF-8 across reads, blank lines | Open — Phase 3 terminal engine |
+| 10. BINARY, CHARSET, MCCP, GMCP, MSDP, MXP | Open — deferred, see DECISIONS |
+| 11. ANSI shown raw | Open — Phase 3 |
+| 14. Network sends `String` | Open — Phase 3 |
+| 15. Unbounded channels | Open — accepted for now |
+| 17. One label per line render | Open — Phase 3 |
+
+Other changes: blank command lines are now sent (MUDs use them for "press
+return"); the command box keeps focus after Enter; Enter in Host/Port connects;
+`TCP_NODELAY` is set.
+
+### Next
+
+1. Try against a few live MUDs; fix anything negotiation turns up.
+2. Phase 3: `src/terminal/` with an incremental UTF-8 decoder and a line
+   buffer (fixes 1–3, uses `Prompt`), then the ANSI parser and styled output.
+
+---
+
+# Baseline report (v0.1.0)
+
 ## 1. Project structure
 
 ```text

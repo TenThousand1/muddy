@@ -1,112 +1,222 @@
-mod telnet;
+//! TCP connection task.
+//!
+//! [`connect`] spawns one Tokio task per connection. The task owns the socket
+//! and a [`TelnetSession`]; the caller talks to it only through channels:
+//! [`ConnectionHandle`] sends [`ClientCommand`]s in, and [`NetworkEvent`]s come
+//! out. Nothing here knows about the GUI. A [`Notify`] callback lets the GUI
+//! wake up when an event arrives instead of polling.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
     sync::mpsc,
 };
 use tracing::{info, warn};
 
-pub use telnet::TelnetDecoder;
+use crate::telnet::{SessionEvent, TelnetConfig, TelnetSession};
 
-#[derive(Debug)]
+/// How long to wait for the TCP connection before giving up.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Events from the connection task to the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkEvent {
-    Connected,
-    Disconnected(String),
-    Data(String),
     Status(String),
+    Connected,
+    /// Server text, decoded as UTF-8 (lossy) for now.
+    Data(String),
+    /// The server marked the end of a prompt (Telnet GA/EOR).
+    Prompt,
+    /// Server-side echo changed; `true` means hide typed input.
+    RemoteEcho(bool),
+    /// The connection ended (or never started). Always the last event.
+    Disconnected(String),
 }
 
-#[derive(Clone)]
+/// Requests from the client to the connection task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientCommand {
+    SendLine(String),
+    WindowSize { columns: u16, rows: u16 },
+    Disconnect,
+}
+
+/// Called after every event is queued, e.g. to request a GUI repaint.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// Sending side of a connection. Dropping it also closes the connection.
+#[derive(Debug, Clone)]
 pub struct ConnectionHandle {
-    outbound: mpsc::UnboundedSender<Vec<u8>>,
+    commands: mpsc::UnboundedSender<ClientCommand>,
 }
 
 impl ConnectionHandle {
-    pub fn send_line(&self, line: String) -> Result<(), String> {
-        self.outbound
-            .send(format!("{line}\r\n").into_bytes())
+    pub fn send_line(&self, line: impl Into<String>) -> Result<(), String> {
+        self.send(ClientCommand::SendLine(line.into()))
+    }
+
+    pub fn set_window_size(&self, columns: u16, rows: u16) -> Result<(), String> {
+        self.send(ClientCommand::WindowSize { columns, rows })
+    }
+
+    pub fn disconnect(&self) {
+        let _ = self.commands.send(ClientCommand::Disconnect);
+    }
+
+    fn send(&self, command: ClientCommand) -> Result<(), String> {
+        self.commands
+            .send(command)
             .map_err(|_| "Connection is no longer active".to_string())
     }
 }
 
+/// Starts connecting to `host:port` on `runtime`.
 pub fn connect(
     runtime: &tokio::runtime::Handle,
     host: String,
     port: u16,
+    config: TelnetConfig,
+    notify: Notify,
 ) -> (ConnectionHandle, mpsc::UnboundedReceiver<NetworkEvent>) {
-    let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (event_tx, event_rx) = mpsc::unbounded_channel::<NetworkEvent>();
-
-    runtime.spawn(async move {
-        let address = format!("{host}:{port}");
-        let _ = event_tx.send(NetworkEvent::Status(format!("Connecting to {address}...")));
-
-        let stream = match tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&address)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(error)) => {
-                let _ = event_tx.send(NetworkEvent::Disconnected(error.to_string()));
-                return;
-            }
-            Err(_) => {
-                let _ = event_tx.send(NetworkEvent::Disconnected("Connection timed out".into()));
-                return;
-            }
-        };
-
-        info!(%address, "Connected");
-        let _ = event_tx.send(NetworkEvent::Connected);
-        let (mut reader, mut writer) = stream.into_split();
-        let mut decoder = TelnetDecoder::default();
-        let mut buffer = [0_u8; 4096];
-
-        loop {
-            tokio::select! {
-                incoming = reader.read(&mut buffer) => {
-                    match incoming {
-                        Ok(0) => {
-                            let _ = event_tx.send(NetworkEvent::Disconnected("Remote host closed the connection".into()));
-                            break;
-                        }
-                        Ok(count) => {
-                            let (text, replies) = decoder.process(&buffer[..count]);
-                            for reply in replies {
-                                if let Err(error) = writer.write_all(&reply).await {
-                                    warn!(%error, "Failed to send Telnet negotiation response");
-                                    let _ = event_tx.send(NetworkEvent::Disconnected(error.to_string()));
-                                    return;
-                                }
-                            }
-                            if !text.is_empty() {
-                                let _ = event_tx.send(NetworkEvent::Data(String::from_utf8_lossy(&text).into_owned()));
-                            }
-                        }
-                        Err(error) => {
-                            let _ = event_tx.send(NetworkEvent::Disconnected(error.to_string()));
-                            break;
-                        }
-                    }
-                }
-                outgoing = outbound_rx.recv() => {
-                    match outgoing {
-                        Some(bytes) => {
-                            if let Err(error) = writer.write_all(&bytes).await {
-                                let _ = event_tx.send(NetworkEvent::Disconnected(error.to_string()));
-                                break;
-                            }
-                        }
-                        None => break,
-                    }
-                }
-            }
-        }
-    });
-
+    let (command_tx, command_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let events = EventSink {
+        tx: event_tx,
+        notify,
+    };
+    runtime.spawn(run_connection(host, port, config, command_rx, events));
     (
         ConnectionHandle {
-            outbound: outbound_tx,
+            commands: command_tx,
         },
         event_rx,
     )
+}
+
+struct EventSink {
+    tx: mpsc::UnboundedSender<NetworkEvent>,
+    notify: Notify,
+}
+
+impl EventSink {
+    fn send(&self, event: NetworkEvent) {
+        if self.tx.send(event).is_ok() {
+            (self.notify)();
+        }
+    }
+}
+
+async fn run_connection(
+    host: String,
+    port: u16,
+    mut config: TelnetConfig,
+    mut commands: mpsc::UnboundedReceiver<ClientCommand>,
+    events: EventSink,
+) {
+    let address = format!("{host}:{port}");
+    events.send(NetworkEvent::Status(format!("Connecting to {address}...")));
+
+    // Connect, while still honoring Disconnect and window-size updates.
+    let connecting = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&address));
+    tokio::pin!(connecting);
+    let stream = loop {
+        tokio::select! {
+            result = &mut connecting => match result {
+                Ok(Ok(stream)) => break stream,
+                Ok(Err(error)) => {
+                    events.send(NetworkEvent::Disconnected(error.to_string()));
+                    return;
+                }
+                Err(_) => {
+                    events.send(NetworkEvent::Disconnected("Connection timed out".into()));
+                    return;
+                }
+            },
+            command = commands.recv() => match command {
+                Some(ClientCommand::WindowSize { columns, rows }) => {
+                    config.window_size = (columns, rows);
+                }
+                Some(ClientCommand::SendLine(_)) => {
+                    warn!("line dropped: not connected yet");
+                }
+                Some(ClientCommand::Disconnect) | None => {
+                    events.send(NetworkEvent::Disconnected("Cancelled".into()));
+                    return;
+                }
+            },
+        }
+    };
+
+    info!(%address, "connected");
+    if let Err(error) = stream.set_nodelay(true) {
+        warn!(%error, "could not set TCP_NODELAY");
+    }
+    events.send(NetworkEvent::Connected);
+
+    let (reader, writer) = stream.into_split();
+    let reason = session_loop(
+        reader,
+        writer,
+        TelnetSession::new(config),
+        commands,
+        &events,
+    )
+    .await;
+    info!(%address, %reason, "disconnected");
+    events.send(NetworkEvent::Disconnected(reason));
+}
+
+/// Runs until the connection ends; returns the reason.
+async fn session_loop(
+    mut reader: OwnedReadHalf,
+    mut writer: OwnedWriteHalf,
+    mut session: TelnetSession,
+    mut commands: mpsc::UnboundedReceiver<ClientCommand>,
+    events: &EventSink,
+) -> String {
+    let mut buffer = vec![0_u8; 16 * 1024];
+    loop {
+        tokio::select! {
+            incoming = reader.read(&mut buffer) => match incoming {
+                Ok(0) => return "Remote host closed the connection".into(),
+                Ok(count) => {
+                    for event in session.receive(&buffer[..count]) {
+                        match event {
+                            SessionEvent::Data(bytes) => events.send(NetworkEvent::Data(
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                            )),
+                            SessionEvent::Prompt => events.send(NetworkEvent::Prompt),
+                            SessionEvent::RemoteEcho(on) => events.send(NetworkEvent::RemoteEcho(on)),
+                            SessionEvent::OptionChanged(_) => {}
+                            SessionEvent::Subnegotiation { option, data } => {
+                                tracing::debug!(option, len = data.len(), "unhandled subnegotiation");
+                            }
+                        }
+                    }
+                }
+                Err(error) => return error.to_string(),
+            },
+            command = commands.recv() => match command {
+                Some(ClientCommand::SendLine(line)) => session.send_line(&line),
+                Some(ClientCommand::WindowSize { columns, rows }) => {
+                    session.set_window_size(columns, rows);
+                }
+                Some(ClientCommand::Disconnect) | None => {
+                    let _ = writer.shutdown().await;
+                    return "Disconnected by user".into();
+                }
+            },
+        }
+
+        let output = session.take_output();
+        if !output.is_empty()
+            && let Err(error) = writer.write_all(&output).await
+        {
+            return error.to_string();
+        }
+    }
 }
