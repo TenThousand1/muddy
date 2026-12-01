@@ -76,6 +76,9 @@ impl MudData {
                 gauges.push((name.to_ascii_uppercase(), current, max));
             }
         }
+        // Health and mana first, as players expect; anything else after,
+        // alphabetically (the sort is stable and `values` is sorted).
+        gauges.sort_by_key(|(name, _, _)| gauge_rank(name));
         gauges
     }
 
@@ -99,6 +102,18 @@ impl MudData {
                     show_value(ui, key, value, key);
                 }
             });
+    }
+}
+
+/// Display order for well-known stats: health, mana, endurance/moves,
+/// willpower; unknown names come last.
+fn gauge_rank(name: &str) -> u8 {
+    match name.to_ascii_lowercase().as_str() {
+        "hp" | "health" => 0,
+        "mp" | "mana" | "sp" => 1,
+        "ep" | "endurance" | "moves" | "mv" | "movement" | "stamina" => 2,
+        "wp" | "willpower" => 3,
+        _ => 4,
     }
 }
 
@@ -187,6 +202,19 @@ mod tests {
         );
         let names: Vec<String> = data.gauges().into_iter().map(|g| g.0).collect();
         assert_eq!(names, ["HP", "MANA", "MOVES"]);
+    }
+
+    #[test]
+    fn gauges_put_health_and_mana_first() {
+        let mut data = MudData::default();
+        data.set_gmcp(
+            "Char.Vitals",
+            json!({"ep": "600", "maxep": "600", "hp": "350", "maxhp": "350",
+                   "mp": "385", "maxmp": "385", "wp": "600", "maxwp": "600",
+                   "xp": "5", "maxxp": "10"}),
+        );
+        let names: Vec<String> = data.gauges().into_iter().map(|g| g.0).collect();
+        assert_eq!(names, ["HP", "MP", "EP", "WP", "XP"]);
     }
 
     #[test]
