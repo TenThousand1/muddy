@@ -63,6 +63,7 @@ examples/
 - [docs/HANDOFF.md](docs/HANDOFF.md) — project vision, requirements, architecture and roadmap
 - [docs/STATUS.md](docs/STATUS.md) — current status, known defects and next tasks
 - [docs/DECISIONS.md](docs/DECISIONS.md) — architectural decision log
+- [docs/PLAYTEST.md](docs/PLAYTEST.md) — checklist for testing on real MUDs
 
 ## Build
 
