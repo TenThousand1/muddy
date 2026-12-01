@@ -8,8 +8,9 @@ use tokio::{
 };
 
 use mudforge::network::{self, NetworkEvent};
-use mudforge::telnet::TelnetConfig;
+use mudforge::protocols::gmcp::GmcpMessage;
 use mudforge::telnet::commands::{DO, IAC, SB, SE, WILL, option, ttype};
+use mudforge::telnet::{SessionEvent, TelnetConfig};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -191,4 +192,107 @@ async fn connection_refused_is_reported() {
         next_significant(&mut events).await,
         NetworkEvent::Disconnected(_)
     ));
+}
+
+/// Reads from the client until `needle` has been seen.
+async fn read_until(socket: &mut TcpStream, needle: &[u8]) -> Vec<u8> {
+    let mut seen = Vec::new();
+    let mut buffer = [0; 1024];
+    while !seen.windows(needle.len()).any(|w| w == needle) {
+        let count = tokio::time::timeout(TIMEOUT, socket.read(&mut buffer))
+            .await
+            .expect("timed out waiting for client")
+            .unwrap();
+        assert!(count > 0, "client closed the connection");
+        seen.extend_from_slice(&buffer[..count]);
+    }
+    seen
+}
+
+#[tokio::test]
+async fn mccp_and_gmcp_over_tcp() {
+    let (listener, port) = listener().await;
+    let (client, mut events) = start_client(port);
+    let (mut server, _) = listener.accept().await.unwrap();
+    assert_eq!(next_significant(&mut events).await, NetworkEvent::Connected);
+
+    server
+        .write_all(&[IAC, WILL, option::MCCP2, IAC, WILL, option::GMCP])
+        .await
+        .unwrap();
+    let replies = read_until(&mut server, b"Core.Supports.Set").await;
+    assert!(replies.starts_with(&[IAC, DO, option::MCCP2, IAC, DO, option::GMCP]));
+    assert!(String::from_utf8_lossy(&replies).contains("Core.Hello"));
+
+    // Start compression, then send text and GMCP inside the zlib stream.
+    let mut inner = b"Compressed hello\r\n".to_vec();
+    inner.extend([IAC, SB, option::GMCP]);
+    inner.extend(br#"Char.Vitals {"hp":"7","maxhp":"9"}"#);
+    inner.extend([IAC, SE]);
+    let mut wire = vec![IAC, SB, option::MCCP2, IAC, SE];
+    wire.extend(miniz_oxide::deflate::compress_to_vec_zlib(&inner, 6));
+    wire.extend(b"after the stream");
+    // Write in small pieces to exercise reassembly.
+    for piece in wire.chunks(7) {
+        server.write_all(piece).await.unwrap();
+        server.flush().await.unwrap();
+    }
+
+    let mut text = Vec::new();
+    let mut saw_start = false;
+    let mut saw_end = false;
+    let mut gmcp = None;
+    while !text.ends_with(b"after the stream") {
+        match next_significant(&mut events).await {
+            NetworkEvent::Data(bytes) => text.extend(bytes),
+            NetworkEvent::Protocol(SessionEvent::Compression(on)) => {
+                if on {
+                    saw_start = true;
+                } else {
+                    saw_end = true;
+                }
+            }
+            NetworkEvent::Protocol(SessionEvent::Gmcp(message)) => gmcp = Some(message),
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert!(saw_start && saw_end);
+    assert_eq!(text, b"Compressed hello\r\nafter the stream");
+    let gmcp = gmcp.expect("GMCP message");
+    assert_eq!(gmcp.package, "Char.Vitals");
+    assert_eq!(gmcp.data["hp"], "7");
+
+    // The client can send GMCP too.
+    client
+        .send_gmcp(GmcpMessage {
+            package: "Core.Ping".into(),
+            data: serde_json::Value::Null,
+        })
+        .unwrap();
+    read_until(&mut server, b"Core.Ping").await;
+}
+
+#[tokio::test]
+async fn corrupt_mccp_stream_disconnects() {
+    let (listener, port) = listener().await;
+    let (_client, mut events) = start_client(port);
+    let (mut server, _) = listener.accept().await.unwrap();
+    assert_eq!(next_significant(&mut events).await, NetworkEvent::Connected);
+    server.write_all(&[IAC, WILL, option::MCCP2]).await.unwrap();
+    read_until(&mut server, &[IAC, DO, option::MCCP2]).await;
+    server
+        .write_all(&[IAC, SB, option::MCCP2, IAC, SE])
+        .await
+        .unwrap();
+    server.write_all(b"this is not zlib").await.unwrap();
+    loop {
+        match next_significant(&mut events).await {
+            NetworkEvent::Disconnected(reason) => {
+                assert!(reason.starts_with("Protocol error"), "{reason}");
+                break;
+            }
+            NetworkEvent::Protocol(_) => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
 }

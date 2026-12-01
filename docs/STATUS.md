@@ -1,7 +1,7 @@
 # MUDforge — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.3.0` (Phase 3 terminal engine)
+**Current version:** `v0.4.0` (Phase 4 MUD protocols)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,62 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Phase 4 — MUD protocols (`v0.4.0`)
+
+New `src/protocols/` (payload parsing/building only) and session support:
+
+| Protocol | Support |
+|---|---|
+| MCCP2 | zlib decompression (miniz_oxide); switches exactly after `IAC SB MCCP2 IAC SE`, also mid-read; stream end returns to plain Telnet; corrupt data closes the connection |
+| GMCP | `Core.Hello` + `Core.Supports.Set` on enable; messages parsed to JSON; client can send GMCP (`ConnectionHandle::send_gmcp`) |
+| MSDP | `LIST REPORTABLE_VARIABLES`, then `REPORT` for all of them; tables/arrays parsed |
+| MSSP | parsed (server name, codebase, players) |
+| CHARSET | answers REQUEST with UTF-8, else Latin-1, else rejects |
+| MXP | OPEN/SECURE/LOCKED line modes and `ESC[nz` modes; B/I/U/S/C/H/FONT, SEND (clickable, `&text;`, `prompt`, multi-command right-click menu), A (web links, http/https only), BR/SBR, custom `<!ELEMENT>` and `<!ENTITY>`, entities, VERSION/SUPPORT replies; the `IAC SB MXP IAC SE` start marker |
+
+Terminal: text encodings Auto (UTF-8 with Latin-1 fallback, default), UTF-8,
+Latin-1, CP437 (View menu; a server CHARSET of Latin-1 switches automatically).
+
+UI: status side panel (gauges for hp/maxhp-style pairs from GMCP and MSDP,
+plus a tree of every GMCP package, MSDP variable and MSSP), protocol badges
+(MCCP, GMCP, MSDP, MXP, charset) in the top bar, View menu for encoding and
+per-protocol switches. `examples/demo_server.rs` now exercises all of the
+above; `examples/probe.rs` is a headless compatibility probe.
+
+Fixed: the MTTS value was `9` (ANSI + 256 colors); now `269` (ANSI, UTF-8,
+256 colors, truecolor). The client version reported to servers is now taken
+from `Cargo.toml` (bumped to 0.4.0).
+
+Validation: fmt and clippy `-D warnings` clean; **166 tests pass**, including
+MCCP split at every byte, MCCP + GMCP over real TCP, a corrupt-stream
+disconnect, MSDP LIST/REPORT, CHARSET, MXP modes/elements/links. Visually
+checked on Windows against the demo server (links, right-click menu, status
+panel, gauges updating) and against Achaea. CI's Linux job now also checks
+that MCCP, GMCP, MSDP and CHARSET were negotiated with the demo server.
+
+#### Compatibility (headless probe, pre-login screens, 2026-12-01)
+
+| Server | Negotiated | Notes |
+|---|---|---|
+| Aardwolf (aardmud.org:23) | MCCP2, GMCP, TTYPE, NAWS | ASCII-art banner clean |
+| Achaea (achaea.com:23) | MCCP2, GMCP, EOR, MSSP, TTYPE | colors and prompt OK; also checked in the GUI |
+| Discworld (discworld.starturtle.net:23) | MCCP2 (1.8x), GMCP, MSSP, MXP, TTYPE, NAWS | answered MXP `<SUPPORT>` |
+| Materia Magica (materiamagica.com:23) | MCCP2, GMCP, MSSP, MXP, CHARSET (UTF-8), EOR, SGA, NAWS | |
+| BatMUD (batmud.bat.org:23) | none offered | plain text OK |
+
+Found and fixed by probing: the `IAC SB MXP IAC SE` start marker was reported
+as unhandled. Not yet tested: MSDP against a real server (none of the probed
+servers offer it), MXP links after login, anything on ports other than 23
+(blocked on the network used for testing).
+
+Known limitations:
+
+- MCCP v1 (option 85), ATCP (200), MSP (90), NEW-ENVIRON/MNES (39) are
+  refused. MCCP3 (client-to-server compression) is not implemented.
+- MXP: images, sounds, frames, gauges/stat tags, `<DEST>` windows and
+  element `ATT=` attributes are not supported; unknown tags are dropped.
+- Settings (encoding, protocols, palette) are not saved between runs yet.
 
 ### Phase 3 — terminal engine (`v0.3.0`)
 
@@ -73,7 +129,7 @@ integration); GUI launches on Windows and under Xvfb on Linux (CI).
 | 11. ANSI shown raw | **Fixed** in v0.3.0 |
 | 14. Network sends `String` | **Fixed** in v0.3.0 — sends bytes |
 | 17. One label per line render | **Fixed** in v0.3.0 — visible rows only |
-| 10. BINARY, CHARSET, MCCP, GMCP, MSDP, MXP | Open — Phase 4, see DECISIONS |
+| 10. CHARSET, MCCP, GMCP, MSDP, MXP | **Done** in v0.4.0 (BINARY still refused) |
 | 15. Unbounded channels | Open — accepted for now |
 
 Other changes: blank command lines are now sent (MUDs use them for "press
@@ -82,9 +138,10 @@ return"); the command box keeps focus after Enter; Enter in Host/Port connects;
 
 ### Next
 
-1. Try against a few live MUDs; fix anything that turns up.
-2. Phase 4: MCCP2 compression first (most MUDs offer it), then GMCP, MSDP,
-   MXP; CHARSET with a Latin-1 fallback.
+1. Play-test after login on a GMCP MUD (Achaea/Aardwolf) and an MXP MUD
+   (Discworld/Materia Magica); find an MSDP server to test against.
+2. Phase 5: connection profiles and settings persistence, command history,
+   multiple sessions, searchable scrollback/logs, aliases and triggers.
 
 ---
 

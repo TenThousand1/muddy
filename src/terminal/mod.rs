@@ -2,23 +2,28 @@
 //!
 //! Processing stages, each its own module:
 //!
-//! 1. [`utf8`] — incremental UTF-8 decoding (characters split across reads).
+//! 1. [`encoding`] / [`utf8`] — incremental text decoding (UTF-8 with a
+//!    Latin-1 fallback, or Latin-1 / CP437), safe across read boundaries.
 //! 2. [`parser`] — ANSI escape sequence parsing.
 //! 3. [`formatting`] — SGR attributes into a [`Style`].
-//! 4. [`buffer`] — line assembly and bounded [`Scrollback`].
+//! 4. [`mxp`] — MXP tags, entities and links (only while MXP is enabled).
+//! 5. [`buffer`] — line assembly and bounded [`Scrollback`].
 //!
 //! [`palette`] maps styles to RGB at render time. Nothing here depends on the
 //! GUI; the UI only reads [`Terminal::lines`] and [`Terminal::current_line`].
 
 pub mod buffer;
+pub mod encoding;
 pub mod formatting;
+pub mod mxp;
 pub mod palette;
 pub mod parser;
 pub mod utf8;
 
 use std::collections::VecDeque;
 
-pub use buffer::{Line, LineKind, Scrollback, Span};
+pub use buffer::{Line, LineKind, Link, Scrollback, Span};
+pub use encoding::{Encoding, TextDecoder};
 pub use formatting::{Color, Style};
 pub use palette::{Palette, ResolvedColors, Rgb};
 pub use parser::{AnsiEvent, AnsiParser};
@@ -51,7 +56,7 @@ pub fn system_style() -> Style {
 /// The terminal state for one session. See the module docs.
 #[derive(Debug)]
 pub struct Terminal {
-    utf8: Utf8Decoder,
+    decoder: TextDecoder,
     parser: AnsiParser,
     style: Style,
     scrollback: Scrollback,
@@ -60,6 +65,7 @@ pub struct Terminal {
     /// The last finished line is a prompt and nothing has followed it, so a
     /// typed command can be shown on the same line.
     prompt_open: bool,
+    mxp: mxp::MxpState,
     bells: u64,
     version: u64,
 }
@@ -73,12 +79,13 @@ impl Default for Terminal {
 impl Terminal {
     pub fn new(max_lines: usize) -> Self {
         Self {
-            utf8: Utf8Decoder::new(),
+            decoder: TextDecoder::default(),
             parser: AnsiParser::new(),
             style: Style::default(),
             scrollback: Scrollback::new(max_lines),
             current: Line::default(),
             prompt_open: false,
+            mxp: mxp::MxpState::default(),
             bells: 0,
             version: 0,
         }
@@ -86,7 +93,7 @@ impl Terminal {
 
     /// Processes bytes from the server (Telnet already removed).
     pub fn feed(&mut self, bytes: &[u8]) {
-        let text = self.utf8.decode(bytes);
+        let text = self.decoder.decode(bytes);
         self.feed_text(&text);
     }
 
@@ -96,8 +103,20 @@ impl Terminal {
         }
         for event in self.parser.feed(text) {
             match event {
+                AnsiEvent::Print(ch) if self.mxp.is_enabled() => {
+                    for out in self.mxp.feed(ch) {
+                        self.apply_mxp(out);
+                    }
+                }
                 AnsiEvent::Print(ch) => self.print(ch),
-                AnsiEvent::Control('\n') => self.finish_line(LineKind::Output),
+                AnsiEvent::Control('\n') => {
+                    if self.mxp.is_enabled() {
+                        for out in self.mxp.newline() {
+                            self.apply_mxp(out);
+                        }
+                    }
+                    self.finish_line(LineKind::Output);
+                }
                 // MUDs send "\r\n" or "\n\r"; a lone CR is not used to
                 // overwrite lines, so it is ignored.
                 AnsiEvent::Control('\r') => {}
@@ -111,6 +130,11 @@ impl Terminal {
                 AnsiEvent::Control('\x07') => self.bells += 1,
                 AnsiEvent::Control(_) => {}
                 AnsiEvent::Sgr(params) => self.style.apply_sgr(&params),
+                AnsiEvent::MxpMode(mode) => {
+                    if self.mxp.is_enabled() {
+                        self.mxp.set_mode(mode);
+                    }
+                }
             }
         }
         self.version += 1;
@@ -119,6 +143,10 @@ impl Terminal {
     /// The server marked a prompt (Telnet GA/EOR): the partial line is
     /// complete even though no newline was sent.
     pub fn prompt(&mut self) {
+        // Nothing more is coming before the prompt ends: a byte held back as
+        // a possible UTF-8 start is resolved now.
+        let rest = self.decoder.finish();
+        self.feed_text(&rest);
         if !self.current.is_empty() {
             self.finish_line(LineKind::Prompt);
             self.version += 1;
@@ -161,13 +189,14 @@ impl Terminal {
     /// Resets per-connection decoding state (call on a new connection).
     /// Scrollback is kept.
     pub fn reset_stream(&mut self) {
-        let rest = self.utf8.finish();
+        let rest = self.decoder.finish();
         self.feed_text(&rest);
         if !self.current.is_empty() {
             self.finish_line(LineKind::Output);
         }
         self.parser = AnsiParser::new();
         self.style = Style::default();
+        self.mxp.set_enabled(false);
         self.prompt_open = false;
         self.version += 1;
     }
@@ -199,6 +228,17 @@ impl Terminal {
         self.version
     }
 
+    pub fn encoding(&self) -> Encoding {
+        self.decoder.encoding()
+    }
+
+    /// Switches text encoding for data received from now on.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        let rest = self.decoder.set_encoding(encoding);
+        self.feed_text(&rest);
+        self.version += 1;
+    }
+
     /// Number of BEL characters received.
     pub fn bells(&self) -> u64 {
         self.bells
@@ -210,11 +250,40 @@ impl Terminal {
     }
 
     fn print(&mut self, ch: char) {
+        self.print_with(ch, self.style, None);
+    }
+
+    fn print_with(&mut self, ch: char, style: Style, link: Option<std::sync::Arc<Link>>) {
         if self.current.len() >= MAX_LINE_CHARS {
             self.finish_line(LineKind::Output);
         }
         self.prompt_open = false;
-        self.current.push(ch, self.style);
+        self.current.push_linked(ch, style, link);
+    }
+
+    fn apply_mxp(&mut self, out: mxp::MxpOut) {
+        match out {
+            mxp::MxpOut::Char(ch) => {
+                let (style, link) = self.mxp.style(self.style);
+                self.print_with(ch, style, link);
+            }
+            mxp::MxpOut::LineBreak => self.finish_line(LineKind::Output),
+        }
+    }
+
+    /// Enables or disables MXP parsing (after Telnet negotiation).
+    pub fn set_mxp(&mut self, enabled: bool) {
+        self.mxp.set_enabled(enabled);
+    }
+
+    pub fn mxp_enabled(&self) -> bool {
+        self.mxp.is_enabled()
+    }
+
+    /// Lines the terminal wants sent to the server (MXP VERSION/SUPPORT
+    /// answers). The caller sends each with a line ending.
+    pub fn take_replies(&mut self) -> Vec<String> {
+        self.mxp.take_replies()
     }
 
     fn finish_line(&mut self, kind: LineKind) {
@@ -364,10 +433,57 @@ mod tests {
     #[test]
     fn reset_stream_flushes_partial_state() {
         let mut t = Terminal::default();
+        t.set_encoding(Encoding::Utf8);
         t.feed(b"\x1b[31mhalf\xe2\x9a");
         t.reset_stream();
         assert_eq!(texts(&t), ["half\u{FFFD}"]);
         assert_eq!(t.current_style(), Style::default());
+    }
+
+    #[test]
+    fn auto_encoding_shows_latin1_text() {
+        let mut t = Terminal::default();
+        t.feed(b"Caf\xe9 au lait\r\n");
+        t.feed(b"Na\xefve> ");
+        t.prompt();
+        assert_eq!(texts(&t), ["Café au lait", "Naïve> "]);
+    }
+
+    #[test]
+    fn mxp_links_and_styles_reach_the_scrollback() {
+        let mut t = Terminal::default();
+        t.set_mxp(true);
+        t.feed(b"\x1b[1zYou see <send href=\"get sword\">a sword</send> and <b>gold</b>.\r\n");
+        let line = &t.lines()[0];
+        assert_eq!(line.text(), "You see a sword and gold.");
+        let link_span = line.spans.iter().find(|s| s.link.is_some()).unwrap();
+        assert_eq!(link_span.text, "a sword");
+        assert_eq!(line.link_text(link_span.link.as_ref().unwrap()), "a sword");
+        assert!(line.spans.iter().any(|s| s.text == "gold" && s.style.bold));
+    }
+
+    #[test]
+    fn mxp_off_shows_tags_literally() {
+        let mut t = Terminal::default();
+        t.feed(b"<b>not bold</b>\r\n");
+        assert_eq!(t.lines()[0].text(), "<b>not bold</b>");
+    }
+
+    #[test]
+    fn mxp_br_and_version_reply() {
+        let mut t = Terminal::default();
+        t.set_mxp(true);
+        t.feed(b"one<br>two\x1b[1z<version>\n");
+        assert_eq!(texts(&t), ["one", "two"]);
+        assert_eq!(t.take_replies().len(), 1);
+    }
+
+    #[test]
+    fn cp437_box_drawing() {
+        let mut t = Terminal::default();
+        t.set_encoding(Encoding::Cp437);
+        t.feed(b"\xc9\xcd\xcd\xbb\r\n\xc8\xcd\xcd\xbc\r\n");
+        assert_eq!(texts(&t), ["╔══╗", "╚══╝"]);
     }
 
     #[test]

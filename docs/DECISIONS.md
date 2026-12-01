@@ -91,12 +91,13 @@ which is what most MUD servers expect.
 **Date:** 2026-12-01
 
 **Decision:** TERMINAL-TYPE answers cycle through `MUDFORGE`, `ANSI`,
-`MTTS 9`, repeat the last entry once to mark the end (RFC 1091), then start
+`MTTS 269`, repeat the last entry once to mark the end (RFC 1091), then start
 over.
 
 **Why:** Follows the MUD Terminal Type Standard, which many MUD servers use to
-detect client capabilities. `MTTS 9` = ANSI (1) + UTF-8 (8). Advertise 256
-colors / truecolor only once the terminal engine renders them.
+detect client capabilities. `MTTS 269` = ANSI (1) + UTF-8 (4) + 256 colors (8)
++ truecolor (256). (v0.2.0 and v0.3.0 sent `MTTS 9` and wrongly described it
+as ANSI + UTF-8; 9 actually means ANSI + 256 colors. Fixed in v0.4.0.)
 
 ---
 
@@ -211,13 +212,92 @@ slightly longer than the window.
 
 ---
 
+## D13. Two small dependencies for MUD protocols
+
+**Date:** 2026-12-01
+
+**Decision:** `miniz_oxide` (pure-Rust zlib) for MCCP and `serde_json` for
+GMCP. Every MUD-specific part — when compression starts and ends, GMCP
+framing, MSDP/MSSP, CHARSET, MXP — is our own code.
+
+**Why:** zlib and JSON are generic formats; writing them ourselves adds risk
+without teaching anything about MUD protocols, which is the spirit of the
+"implement core functionality ourselves" principle. `miniz_oxide` was already
+in the dependency tree (via egui's image support), and Serde is in the spec's
+stack.
+
+---
+
+## D14. MCCP: the decoder stops right after the compression start
+
+**Date:** 2026-12-01
+
+**Decision:** `TelnetDecoder::decode_until` stops right after any
+`IAC SB MCCP2 … IAC SE` and reports how many bytes it consumed. The session
+handles the events up to that point (which may include the `WILL MCCP2`
+itself), starts an `Inflater` if MCCP2 is enabled, and decompresses the rest
+of the chunk. When the zlib stream ends, the remaining bytes are plain Telnet
+again. A decompression error closes the connection.
+
+**Why:** Compressed data starts mid-read, and the decision depends on
+negotiation earlier in the same read. A first version decided before handling
+those events and missed the switch; the every-split-point test caught it.
+
+---
+
+## D15. Protocol events and data flow
+
+**Date:** 2026-12-01
+
+**Decision:** `TelnetSession` turns protocol traffic into typed
+`SessionEvent`s (`Compression`, `Mxp`, `Charset`, `Gmcp`, `Msdp`, `Mssp`,
+`Error`). The network task forwards them as `NetworkEvent::Protocol`. The UI
+stores GMCP/MSDP/MSSP values in `MudData` (latest value per package/variable)
+for the status panel. MXP is text-level, so the `Terminal` parses it once the
+session reports it enabled.
+
+**Policy:** GMCP asks for `Char`, `Char.Status`, `Room`, `Comm.Channel`. MSDP
+asks the server to REPORT every reportable variable. MXP is accepted on either
+Telnet side (servers differ). Each protocol can be switched off in the View
+menu (applies to the next connection).
+
+---
+
+## D16. Text encoding: UTF-8 with Latin-1 fallback by default
+
+**Date:** 2026-12-01
+
+**Decision:** `Encoding::Auto` decodes UTF-8 and reads any byte that is not
+valid UTF-8 as Latin-1. UTF-8 (strict), Latin-1 and CP437 can be chosen in the
+View menu. A CHARSET agreement on Latin-1 or CP437 switches the decoder; a
+UTF-8 agreement keeps Auto.
+
+**Why:** Many older MUDs send Latin-1 without negotiating anything; Auto shows
+their text correctly while handling UTF-8 servers exactly as before.
+
+---
+
+## D17. MXP security
+
+**Date:** 2026-12-01
+
+**Decision:** Follow MXP's trust model: links, definitions and VERSION/SUPPORT
+only work in SECURE mode; OPEN mode allows formatting only; LOCKED mode shows
+tags as text. `<A>` links open only `http://` and `https://` URLs. A `SEND`
+link only sends text the user clicks; `prompt` links fill the input box
+instead.
+
+**Why:** MXP text comes from the server and could otherwise make the client
+open arbitrary local files or programs.
+
+---
+
 ## Deferred (decided not to do yet)
 
-- **BINARY and CHARSET** are refused for now. UTF-8 is assumed. CHARSET belongs
-  with the encoding work in Phase 3.
-- **MCCP** needs the decoder to stop exactly after `IAC SB MCCP2 IAC SE` so the
-  rest of the read can be decompressed. The decoder currently consumes whole
-  chunks; it will need a "stop after this event" hook when MCCP is added.
+- **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.
+- **MCCP v1, MCCP3, ATCP, MSP, NEW-ENVIRON/MNES** are refused for now.
+- **MXP media and windows** (images, sounds, frames, `<DEST>`) are not
+  supported; their text is still shown.
 - **Bold font weight**: egui ships no bold monospace font; bold is shown via
   bright colors. Bundling a bold font is possible later.
 - **Non-UTF-8 encodings** (Latin-1, CP437) wait for CHARSET support.

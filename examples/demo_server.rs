@@ -5,10 +5,13 @@
 //! cargo run --example demo_server -- 5000  # another port
 //! ```
 //!
-//! Then connect MUDforge to `localhost` and the port. It negotiates TTYPE,
-//! NAWS, ECHO and EOR, shows a color/UTF-8 test card, asks for a "password"
-//! with server echo (masked input), and echoes back commands with a prompt.
-//! Commands: `colors`, `long`, `spam`, `quit`, anything else is echoed.
+//! Connect MUDforge to `localhost` and the port. The server negotiates
+//! TTYPE, NAWS, ECHO, EOR, CHARSET, MCCP2 (compresses everything after
+//! that), GMCP (Char.Vitals, Room.Info), MSDP, MSSP and MXP (clickable exits
+//! and items). It logs what the client negotiates.
+//!
+//! Commands: `look`, `colors`, `mxp`, `latin1`, `hit`, `heal`, `long`,
+//! `spam`, `quit`; anything else is echoed.
 
 use std::time::Duration;
 use tokio::{
@@ -16,16 +19,27 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
+use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
+use miniz_oxide::deflate::stream::deflate;
+use miniz_oxide::{MZFlush, MZStatus};
+
 const IAC: u8 = 255;
-const WILL: u8 = 251;
-const WONT: u8 = 252;
+const DONT: u8 = 254;
 const DO: u8 = 253;
+const WONT: u8 = 252;
+const WILL: u8 = 251;
 const SB: u8 = 250;
-const SE: u8 = 240;
 const GA: u8 = 249;
+const SE: u8 = 240;
 const ECHO: u8 = 1;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
+const CHARSET: u8 = 42;
+const MSDP: u8 = 69;
+const MSSP: u8 = 70;
+const MCCP2: u8 = 86;
+const MXP: u8 = 91;
+const GMCP: u8 = 201;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -47,183 +61,427 @@ async fn main() -> std::io::Result<()> {
     }
 }
 
-/// Reads one line of input, logging and skipping Telnet sequences.
-struct Input {
-    socket: TcpStream,
-    buffer: Vec<u8>,
+/// What the client agreed to.
+#[derive(Default)]
+struct Agreed {
+    mccp: bool,
+    gmcp: bool,
+    msdp: bool,
+    mssp: bool,
+    mxp: bool,
+    charset: bool,
 }
 
-impl Input {
-    async fn line(&mut self) -> std::io::Result<Option<String>> {
-        loop {
-            if let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {
-                let raw: Vec<u8> = self.buffer.drain(..=end).collect();
-                return Ok(Some(
-                    String::from_utf8_lossy(&strip_telnet(&raw))
-                        .trim_end_matches(['\r', '\n'])
-                        .to_string(),
-                ));
+struct Conn {
+    socket: TcpStream,
+    /// Telnet-stripped input waiting to become lines.
+    input: Vec<u8>,
+    /// Raw input that may end in a partial Telnet sequence.
+    raw: Vec<u8>,
+    agreed: Agreed,
+    compressor: Option<Box<CompressorOxide>>,
+    hp: i32,
+}
+
+impl Conn {
+    /// Sends bytes, compressed once MCCP is on.
+    async fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match &mut self.compressor {
+            None => self.socket.write_all(bytes).await,
+            Some(compressor) => {
+                let mut out = vec![0; bytes.len() + 1024];
+                let mut consumed = 0;
+                let mut written = 0;
+                loop {
+                    let result = deflate(
+                        compressor,
+                        &bytes[consumed..],
+                        &mut out[written..],
+                        MZFlush::Sync,
+                    );
+                    consumed += result.bytes_consumed;
+                    written += result.bytes_written;
+                    match result.status {
+                        Ok(MZStatus::Ok) if consumed < bytes.len() || written == out.len() => {
+                            out.resize(out.len() * 2, 0);
+                        }
+                        Ok(_) => break,
+                        Err(error) => {
+                            return Err(std::io::Error::other(format!("{error:?}")));
+                        }
+                    }
+                }
+                self.socket.write_all(&out[..written]).await
             }
-            let mut chunk = [0; 1024];
-            let count = self.socket.read(&mut chunk).await?;
-            if count == 0 {
-                return Ok(None);
-            }
-            log_telnet(&chunk[..count]);
-            self.buffer.extend_from_slice(&chunk[..count]);
         }
     }
 
-    async fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.socket.write_all(bytes).await
+    async fn text(&mut self, text: &str) -> std::io::Result<()> {
+        self.send(text.replace('\n', "\r\n").as_bytes()).await
+    }
+
+    async fn sb(&mut self, option: u8, payload: &[u8]) -> std::io::Result<()> {
+        let mut out = vec![IAC, SB, option];
+        for &b in payload {
+            out.push(b);
+            if b == IAC {
+                out.push(IAC);
+            }
+        }
+        out.extend([IAC, SE]);
+        self.send(&out).await
     }
 
     async fn prompt(&mut self, text: &str) -> std::io::Result<()> {
         self.send(text.as_bytes()).await?;
         self.send(&[IAC, GA]).await
     }
+
+    async fn gmcp(&mut self, package: &str, json: &str) -> std::io::Result<()> {
+        if self.agreed.gmcp {
+            self.sb(GMCP, format!("{package} {json}").as_bytes())
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn vitals(&mut self) -> std::io::Result<()> {
+        let hp = self.hp;
+        self.gmcp(
+            "Char.Vitals",
+            &format!(r#"{{"hp":"{hp}","maxhp":"100","mp":"42","maxmp":"60"}}"#),
+        )
+        .await?;
+        if self.agreed.msdp {
+            let mut payload = msdp_var("HEALTH", &hp.to_string());
+            payload.extend(msdp_var("HEALTH_MAX", "100"));
+            self.sb(MSDP, &payload).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads until a full line arrives, handling Telnet from the client.
+    async fn line(&mut self) -> std::io::Result<Option<String>> {
+        loop {
+            if let Some(end) = self.input.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = self.input.drain(..=end).collect();
+                return Ok(Some(
+                    String::from_utf8_lossy(&raw)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string(),
+                ));
+            }
+            if !self.read_some().await? {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Reads one chunk and processes Telnet in it. Returns false at EOF.
+    async fn read_some(&mut self) -> std::io::Result<bool> {
+        let mut chunk = [0; 4096];
+        let count = self.socket.read(&mut chunk).await?;
+        if count == 0 {
+            return Ok(false);
+        }
+        self.raw.extend_from_slice(&chunk[..count]);
+        self.process_telnet().await?;
+        Ok(true)
+    }
+
+    async fn process_telnet(&mut self) -> std::io::Result<()> {
+        let mut i = 0;
+        let raw = std::mem::take(&mut self.raw);
+        while i < raw.len() {
+            if raw[i] != IAC {
+                self.input.push(raw[i]);
+                i += 1;
+                continue;
+            }
+            let Some(&command) = raw.get(i + 1) else {
+                break;
+            };
+            match command {
+                IAC => {
+                    self.input.push(IAC);
+                    i += 2;
+                }
+                WILL | WONT | DO | DONT => {
+                    let Some(&option) = raw.get(i + 2) else { break };
+                    self.negotiated(command, option).await?;
+                    i += 3;
+                }
+                SB => {
+                    let end = (i + 2..raw.len().saturating_sub(1))
+                        .find(|&j| raw[j] == IAC && raw[j + 1] == SE);
+                    let Some(end) = end else { break };
+                    self.subnegotiation(&raw[i + 2..end]).await?;
+                    i = end + 2;
+                }
+                _ => i += 2,
+            }
+        }
+        self.raw = raw[i..].to_vec();
+        Ok(())
+    }
+
+    async fn negotiated(&mut self, verb: u8, option: u8) -> std::io::Result<()> {
+        let name = ["WILL", "WONT", "DO", "DONT"][usize::from(verb - WILL)];
+        println!("  client: {name} {}", option_name(option));
+        let yes = verb == DO || verb == WILL;
+        match option {
+            MCCP2 => self.agreed.mccp = yes,
+            GMCP => self.agreed.gmcp = yes,
+            MSDP => self.agreed.msdp = yes,
+            MSSP => {
+                self.agreed.mssp = yes;
+                if yes {
+                    let mut payload = mssp_var("NAME", "MUDforge Demo");
+                    payload.extend(mssp_var("CODEBASE", "examples/demo_server.rs"));
+                    payload.extend(mssp_var("PLAYERS", "1"));
+                    self.sb(MSSP, &payload).await?;
+                }
+            }
+            MXP => self.agreed.mxp = yes,
+            CHARSET => self.agreed.charset = yes,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn subnegotiation(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let Some((&option, payload)) = data.split_first() else {
+            return Ok(());
+        };
+        let text = String::from_utf8_lossy(payload.get(1..).unwrap_or_default());
+        match option {
+            TTYPE => println!("  client terminal type: {text}"),
+            NAWS if payload.len() >= 4 => println!(
+                "  client window size: {}x{}",
+                u16::from_be_bytes([payload[0], payload[1]]),
+                u16::from_be_bytes([payload[2], payload[3]])
+            ),
+            GMCP => println!("  client GMCP: {}", String::from_utf8_lossy(payload)),
+            CHARSET => println!("  client CHARSET reply: {text}"),
+            MSDP => {
+                let printable: String = payload
+                    .iter()
+                    .map(|&b| if b < 7 { ' ' } else { char::from(b) })
+                    .collect();
+                println!("  client MSDP:{printable}");
+                if printable.contains("LIST REPORTABLE_VARIABLES") {
+                    let mut reply = vec![1];
+                    reply.extend(b"REPORTABLE_VARIABLES");
+                    reply.extend([2, 5]);
+                    for var in ["HEALTH", "HEALTH_MAX", "ROOM_NAME"] {
+                        reply.push(2);
+                        reply.extend(var.as_bytes());
+                    }
+                    reply.push(6);
+                    self.sb(MSDP, &reply).await?;
+                } else if printable.contains("REPORT") {
+                    self.vitals().await?;
+                    self.sb(MSDP, &msdp_var("ROOM_NAME", "Town Square")).await?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn look(&mut self) -> std::io::Result<()> {
+        self.gmcp(
+            "Room.Info",
+            r#"{"num":1,"name":"Town Square","area":"Demo","exits":{"n":2,"e":3}}"#,
+        )
+        .await?;
+        if self.agreed.mxp {
+            // Line 1 is secure: links work there.
+            self.text(concat!(
+                "\x1b[1z<RName>Town Square</RName>\n",
+                "\x1b[1zA fountain bubbles. A <send href=\"get &text;|look &text;\" hint=\"Get it|Look at it\">rusty sword</send> lies here.\n",
+                "\x1b[1zExits: <send>north</send> <send>east</send>  (click; right-click the sword)\n",
+            ))
+            .await
+        } else {
+            self.text("\x1b[1;33mTown Square\x1b[0m\nA fountain bubbles. A rusty sword lies here.\nExits: north east\n")
+                .await
+        }
+    }
+}
+
+fn option_name(option: u8) -> String {
+    match option {
+        ECHO => "ECHO".into(),
+        TTYPE => "TTYPE".into(),
+        NAWS => "NAWS".into(),
+        CHARSET => "CHARSET".into(),
+        MSDP => "MSDP".into(),
+        MSSP => "MSSP".into(),
+        MCCP2 => "MCCP2".into(),
+        MXP => "MXP".into(),
+        GMCP => "GMCP".into(),
+        25 => "EOR".into(),
+        3 => "SGA".into(),
+        other => other.to_string(),
+    }
+}
+
+fn msdp_var(name: &str, value: &str) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend(name.as_bytes());
+    out.push(2);
+    out.extend(value.as_bytes());
+    out
+}
+
+fn mssp_var(name: &str, value: &str) -> Vec<u8> {
+    msdp_var(name, value)
 }
 
 async fn session(socket: TcpStream) -> std::io::Result<()> {
-    let mut io = Input {
+    let mut conn = Conn {
         socket,
-        buffer: Vec::new(),
+        input: Vec::new(),
+        raw: Vec::new(),
+        agreed: Agreed::default(),
+        compressor: None,
+        hp: 100,
     };
-    io.send(&[IAC, DO, TTYPE, IAC, DO, NAWS]).await?;
-    io.send(&[IAC, SB, TTYPE, 1, IAC, SE]).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    conn.send(&[
+        IAC, DO, TTYPE, IAC, DO, NAWS, IAC, DO, CHARSET, IAC, WILL, MCCP2, IAC, WILL, GMCP, IAC,
+        WILL, MSDP, IAC, WILL, MSSP, IAC, WILL, MXP,
+    ])
+    .await?;
+    conn.send(&[IAC, SB, TTYPE, 1, IAC, SE]).await?;
+    // Give the client a moment to answer the negotiation.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    while let Ok(result) = tokio::time::timeout_at(deadline, conn.read_some()).await {
+        if !result? {
+            return Ok(());
+        }
+    }
+    if conn.agreed.charset {
+        conn.sb(CHARSET, b"\x01;UTF-8;ISO-8859-1").await?;
+    }
+    if conn.agreed.mccp {
+        conn.send(&[IAC, SB, MCCP2, IAC, SE]).await?;
+        conn.compressor = Some(Box::new(CompressorOxide::new(
+            create_comp_flags_from_zip_params(6, 15, 0),
+        )));
+        println!("  mccp: compression started");
+    }
 
-    io.send(test_card().as_bytes()).await?;
-    io.prompt("What is your name? ").await?;
-    let Some(name) = io.line().await? else {
+    conn.text(&test_card()).await?;
+    conn.prompt("What is your name? ").await?;
+    let Some(name) = conn.line().await? else {
         return Ok(());
     };
-    let name = if name.trim().is_empty() {
-        "Stranger".to_string()
-    } else {
-        name.trim().to_string()
+    let name = match name.trim() {
+        "" => "Stranger".to_string(),
+        name => name.to_string(),
     };
 
-    io.send(&[IAC, WILL, ECHO]).await?;
-    io.prompt("Password (input should be hidden): ").await?;
-    let Some(_password) = io.line().await? else {
+    conn.send(&[IAC, WILL, ECHO]).await?;
+    conn.prompt("Password (input should be hidden): ").await?;
+    if conn.line().await?.is_none() {
         return Ok(());
-    };
-    io.send(&[IAC, WONT, ECHO]).await?;
-    io.send(format!("\r\n\r\nWelcome, \x1b[1;36m{name}\x1b[0m!\r\n").as_bytes())
+    }
+    conn.send(&[IAC, WONT, ECHO]).await?;
+    conn.text(&format!("\n\nWelcome, \x1b[1;36m{name}\x1b[0m!\n\n"))
         .await?;
+    if conn.agreed.mxp {
+        conn.text("\x1b[6z<!ELEMENT RName '<COLOR #FFD700><B>' FLAG=RoomName>\x1b[5z")
+            .await?;
+    }
+    conn.look().await?;
 
     loop {
-        io.prompt("\x1b[32m<\x1b[1m100\x1b[22mhp \x1b[1;34m50\x1b[22mmv\x1b[32m>\x1b[0m ")
-            .await?;
-        let Some(command) = io.line().await? else {
+        conn.vitals().await?;
+        let hp = conn.hp;
+        conn.prompt(&format!(
+            "\x1b[32m<\x1b[1m{hp}\x1b[22mhp \x1b[1;34m42\x1b[22mmp\x1b[32m>\x1b[0m "
+        ))
+        .await?;
+        let Some(command) = conn.line().await? else {
             return Ok(());
         };
-        let reply = match command.trim() {
+        match command.trim() {
             "quit" => {
-                io.send(b"Goodbye!\r\n").await?;
+                conn.text("Goodbye!\n").await?;
                 return Ok(());
             }
-            "colors" => test_card(),
-            "long" => format!(
-                "{}\r\n",
-                "This line is deliberately long so you can see how the client wraps text that is wider than the window. "
-                    .repeat(4)
-            ),
-            "spam" => (1..=2000)
-                .map(|n| format!("\x1b[3{}mLine {n} of 2000\x1b[0m\r\n", n % 7 + 1))
-                .collect(),
-            "" => String::new(),
-            other => format!("You said: {other}\r\n"),
-        };
-        io.send(reply.as_bytes()).await?;
+            "look" | "l" => conn.look().await?,
+            "colors" => conn.text(&test_card()).await?,
+            "mxp" if conn.agreed.mxp => {
+                conn.text(concat!(
+                    "\x1b[1zMXP: <b>bold</b> <i>italic</i> <u>underline</u> <s>strike</s> ",
+                    "<color red>red</color> <color #40C0FF>#40C0FF</color> &lt;escaped&gt; &amp; ",
+                    "<a href=\"https://github.com\">a web link</a> ",
+                    "<send href=\"say hello\" prompt>edit-before-send</send>\n",
+                ))
+                .await?
+            }
+            "mxp" => conn.text("The client did not enable MXP.\n").await?,
+            "latin1" => {
+                conn.send(b"Latin-1 bytes: caf\xe9, na\xefve, \xa9 2026\r\n")
+                    .await?
+            }
+            "hit" => {
+                conn.hp = (conn.hp - 17).max(0);
+                conn.text("\x1b[31mThe rat bites you!\x1b[0m\n").await?;
+            }
+            "heal" => {
+                conn.hp = 100;
+                conn.text("\x1b[32mYou feel better.\x1b[0m\n").await?;
+            }
+            "long" => {
+                let line = "This line is deliberately long so you can see how the client wraps text that is wider than the window. ".repeat(4);
+                conn.text(&format!("{line}\n")).await?
+            }
+            "spam" => {
+                let text: String = (1..=2000)
+                    .map(|n| format!("\x1b[3{}mLine {n} of 2000\x1b[0m\n", n % 7 + 1))
+                    .collect();
+                conn.text(&text).await?
+            }
+            "" => {}
+            other => conn.text(&format!("You said: {other}\n")).await?,
+        }
     }
 }
 
 fn test_card() -> String {
-    let mut s = String::from("\r\n\x1b[1;33m=== MUDforge test card ===\x1b[0m\r\n\r\n");
+    let mut s = String::from("\n\x1b[1;33m=== MUDforge test card ===\x1b[0m\n\n");
     s += "16 colors:  ";
     for i in 0..8 {
         s += &format!("\x1b[3{i}m#{i}\x1b[0m ");
     }
-    s += "\r\nBold:       ";
+    s += "\nBold:       ";
     for i in 0..8 {
         s += &format!("\x1b[1;3{i}m#{i}\x1b[0m ");
     }
-    s += "\r\nBright:     ";
+    s += "\nBright:     ";
     for i in 0..8 {
         s += &format!("\x1b[9{i}m#{i}\x1b[0m ");
     }
-    s += "\r\nBackground: ";
+    s += "\nBackground: ";
     for i in 0..8 {
         s += &format!("\x1b[4{i}m  \x1b[0m");
     }
-    s += "\r\n256 colors: ";
+    s += "\n256 colors: ";
     for i in (16..232).step_by(6) {
         s += &format!("\x1b[48;5;{i}m \x1b[0m");
     }
-    s += "\r\nTruecolor:  ";
+    s += "\nTruecolor:  ";
     for i in 0..36 {
         let r = 255 - i * 7;
         let b = i * 7;
         s += &format!("\x1b[48;2;{r};80;{b}m \x1b[0m");
     }
-    s += "\r\nStyles:     \x1b[1mbold\x1b[0m \x1b[2mdim\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[9mstrike\x1b[0m \x1b[7minverse\x1b[0m \x1b[8mhidden\x1b[0m(hidden)\r\n";
-    s += "UTF-8:      héllo wörld — ⚔ 🐉 ★ ♥ ☺\r\n";
-    s += "Tabs:       a\tb\tc\r\n";
-    s += "\r\nTry commands: colors, long, spam, quit\r\n\r\n";
+    s += "\nStyles:     \x1b[1mbold\x1b[0m \x1b[2mdim\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[9mstrike\x1b[0m \x1b[7minverse\x1b[0m \x1b[8mhidden\x1b[0m(hidden)\n";
+    s += "UTF-8:      héllo wörld — ⚔ ★ ♥ ☺\n";
+    s += "Tabs:       a\tb\tc\n";
+    s += "\nTry: look, mxp, latin1, hit, heal, colors, long, spam, quit\n\n";
     s
-}
-
-fn strip_telnet(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            IAC if bytes.get(i + 1) == Some(&SB) => {
-                while i < bytes.len() && !(bytes[i] == IAC && bytes.get(i + 1) == Some(&SE)) {
-                    i += 1;
-                }
-                i += 2;
-            }
-            IAC if matches!(bytes.get(i + 1), Some(251..=254)) => i += 3,
-            IAC => i += 2,
-            byte => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-fn log_telnet(bytes: &[u8]) {
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == IAC && bytes[i + 1] == SB {
-            let end = (i..bytes.len())
-                .find(|&j| bytes[j] == SE)
-                .unwrap_or(bytes.len() - 1);
-            let payload = &bytes[i + 2..end.saturating_sub(1).max(i + 2)];
-            match payload.first() {
-                Some(&TTYPE) => println!(
-                    "  client terminal type: {}",
-                    String::from_utf8_lossy(&payload[2.min(payload.len())..])
-                ),
-                Some(&NAWS) if payload.len() >= 5 => println!(
-                    "  client window size: {}x{}",
-                    u16::from_be_bytes([payload[1], payload[2]]),
-                    u16::from_be_bytes([payload[3], payload[4]])
-                ),
-                _ => {}
-            }
-            i = end + 1;
-        } else if bytes[i] == IAC && (251..=254).contains(&bytes[i + 1]) {
-            let verb = ["WILL", "WONT", "DO", "DONT"][usize::from(bytes[i + 1] - 251)];
-            println!("  client: {verb} {}", bytes[i + 2]);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
 }

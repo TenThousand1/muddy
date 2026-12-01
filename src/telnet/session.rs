@@ -409,6 +409,10 @@ impl TelnetSession {
                 events.push(SessionEvent::Mssp(msdp::parse(&data)))
             }
             option::CHARSET if self.protocols.charset => self.handle_charset(&data, events),
+            // `IAC SB MXP IAC SE` is the server's "MXP starts now" marker
+            // (sent by e.g. Discworld and Materia Magica). MXP is already on
+            // from negotiation, so there is nothing more to do.
+            option::MXP if self.mxp_on => {}
             _ => events.push(SessionEvent::Subnegotiation { option, data }),
         }
     }
@@ -820,6 +824,13 @@ mod tests {
         let events = s.receive(&sb(option::CHARSET, b"\x01;KOI8-R"));
         assert!(events.is_empty());
         assert_eq!(s.take_output(), sb(option::CHARSET, b"\x03"));
+    }
+
+    #[test]
+    fn mxp_start_marker_is_consumed() {
+        let mut s = TelnetSession::default();
+        s.receive(&[IAC, DO, option::MXP]);
+        assert!(s.receive(&sb(option::MXP, &[])).is_empty());
     }
 
     #[test]

@@ -1,14 +1,53 @@
 //! Styled lines and the bounded scrollback that holds them.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use super::formatting::Style;
 
-/// A run of text with one style.
+/// A clickable MXP link attached to text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// `<SEND>`: commands to send. The first is the default (left click);
+    /// all are offered on right click. `&text;` in a command stands for the
+    /// link's own text. With `prompt`, the command goes into the input box
+    /// instead of being sent.
+    Send {
+        commands: Vec<String>,
+        hints: Vec<String>,
+        prompt: bool,
+    },
+    /// `<A>`: a web link.
+    Url { href: String, hint: Option<String> },
+}
+
+impl Link {
+    /// Tooltip text.
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            Link::Send {
+                hints, commands, ..
+            } => hints.first().or(commands.first()).map(String::as_str),
+            Link::Url { href, hint } => Some(hint.as_deref().unwrap_or(href)),
+        }
+    }
+}
+
+/// A run of text with one style (and optionally one link).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     pub style: Style,
+    /// Spans that are parts of the same link share one `Arc`.
+    pub link: Option<Arc<Link>>,
+}
+
+fn same_link(a: &Option<Arc<Link>>, b: &Option<Arc<Link>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 /// Where a line came from.
@@ -43,14 +82,29 @@ impl Line {
 
     /// Appends one character, merging with the last span when the style matches.
     pub fn push(&mut self, ch: char, style: Style) {
+        self.push_linked(ch, style, None);
+    }
+
+    /// Appends one character that may belong to a link.
+    pub fn push_linked(&mut self, ch: char, style: Style, link: Option<Arc<Link>>) {
         match self.spans.last_mut() {
-            Some(span) if span.style == style => span.text.push(ch),
+            Some(span) if span.style == style && same_link(&span.link, &link) => span.text.push(ch),
             _ => self.spans.push(Span {
                 text: ch.to_string(),
                 style,
+                link,
             }),
         }
         self.chars += 1;
+    }
+
+    /// The full text of a link: all spans in this line sharing it.
+    pub fn link_text(&self, link: &Arc<Link>) -> String {
+        self.spans
+            .iter()
+            .filter(|span| span.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, link)))
+            .map(|span| span.text.as_str())
+            .collect()
     }
 
     pub fn push_str(&mut self, text: &str, style: Style) {

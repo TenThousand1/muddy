@@ -8,3 +8,4 @@ pub mod charset;
 pub mod gmcp;
 pub mod mccp;
 pub mod msdp;
+pub mod mxp;

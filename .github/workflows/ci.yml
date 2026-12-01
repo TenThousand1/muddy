@@ -77,4 +77,8 @@ jobs:
           fi
           grep -q "client terminal type: MUDFORGE" server.log             || { echo "::error::client did not complete TTYPE negotiation"; exit 1; }
           grep -q "client window size:" server.log             || { echo "::error::client did not send NAWS"; exit 1; }
+          grep -q "mccp: compression started" server.log || { echo "::error::client did not accept MCCP2"; exit 1; }
+          grep -q "client GMCP: Core.Hello" server.log || { echo "::error::client did not send GMCP Core.Hello"; exit 1; }
+          grep -q "client MSDP: REPORT" server.log || { echo "::error::client did not REPORT MSDP variables"; exit 1; }
+          grep -q "client CHARSET reply:" server.log || { echo "::error::client did not answer CHARSET"; exit 1; }
           echo "mudforge ran under X11 and negotiated with the demo server."

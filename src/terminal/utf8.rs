@@ -19,6 +19,13 @@ impl Utf8Decoder {
 
     /// Decodes a chunk, keeping any incomplete character for the next call.
     pub fn decode(&mut self, input: &[u8]) -> String {
+        self.decode_with_fallback(input, false)
+    }
+
+    /// Like [`decode`](Self::decode); with `latin1_fallback`, each byte that
+    /// is not part of valid UTF-8 is read as a Latin-1 character instead of
+    /// becoming U+FFFD.
+    pub fn decode_with_fallback(&mut self, input: &[u8], latin1_fallback: bool) -> String {
         let mut bytes = std::mem::take(&mut self.pending);
         bytes.extend_from_slice(input);
 
@@ -34,6 +41,10 @@ impl Utf8Decoder {
                     let (valid, after) = rest.split_at(error.valid_up_to());
                     out.push_str(std::str::from_utf8(valid).expect("prefix is valid UTF-8"));
                     match error.error_len() {
+                        Some(_) if latin1_fallback => {
+                            out.push(char::from(after[0]));
+                            rest = &after[1..];
+                        }
                         Some(bad) => {
                             out.push(char::REPLACEMENT_CHARACTER);
                             rest = &after[bad..];
@@ -52,10 +63,18 @@ impl Utf8Decoder {
 
     /// Ends the stream; an unfinished character becomes U+FFFD.
     pub fn finish(&mut self) -> String {
-        if self.pending.is_empty() {
+        self.finish_with_fallback(false)
+    }
+
+    /// Ends the stream; an unfinished character becomes U+FFFD, or its bytes
+    /// are read as Latin-1 with `latin1_fallback`.
+    pub fn finish_with_fallback(&mut self, latin1_fallback: bool) -> String {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
             String::new()
+        } else if latin1_fallback {
+            pending.into_iter().map(char::from).collect()
         } else {
-            self.pending.clear();
             char::REPLACEMENT_CHARACTER.to_string()
         }
     }

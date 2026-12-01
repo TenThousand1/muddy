@@ -4,13 +4,44 @@
 //! characters, so every visual row has the same height. That lets the view
 //! compute the scroll height arithmetically and lay out only the rows on
 //! screen, even with a 10 000-line scrollback.
+//!
+//! MXP links are underlined; left click runs the default command, right click
+//! lists all of a link's commands.
+
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
-use mudforge::terminal::{Line, Palette, Rgb, Span, Terminal};
+use mudforge::terminal::{Line, Link, Palette, Rgb, Span, Terminal};
+
+/// What the user asked for by clicking a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Send this command.
+    Send(String),
+    /// Put this command in the input box.
+    Prompt(String),
+    /// Open this web address.
+    OpenUrl(String),
+}
+
+/// Result of drawing the terminal for one frame.
+pub struct ViewOutput {
+    /// Size in character cells (columns, rows), for NAWS.
+    pub size: (u16, u16),
+    pub action: Option<LinkAction>,
+}
+
+/// A right-click menu listing a link's commands.
+struct LinkMenu {
+    position: egui::Pos2,
+    /// (label, action) pairs.
+    items: Vec<(String, LinkAction)>,
+}
 
 pub struct TerminalView {
     pub palette: Palette,
     pub font_size: f32,
+    menu: Option<LinkMenu>,
 }
 
 impl Default for TerminalView {
@@ -18,18 +49,21 @@ impl Default for TerminalView {
         Self {
             palette: Palette::default(),
             font_size: 14.0,
+            menu: None,
         }
     }
 }
+
+/// Character ranges of links within one visual row.
+type RowLinks = Vec<(usize, usize, Arc<Link>)>;
 
 impl TerminalView {
     fn font(&self) -> FontId {
         FontId::monospace(self.font_size)
     }
 
-    /// Draws the terminal and returns its size in character cells
-    /// (columns, rows), for NAWS.
-    pub fn show(&self, ui: &mut egui::Ui, terminal: &Terminal) -> (u16, u16) {
+    /// Draws the terminal.
+    pub fn show(&mut self, ui: &mut egui::Ui, terminal: &Terminal) -> ViewOutput {
         let font = self.font();
         let (char_width, row_height) = ui.fonts_mut(|fonts| {
             (
@@ -39,6 +73,9 @@ impl TerminalView {
         });
 
         let mut size = (80, 24);
+        let mut action = None;
+        let mut new_menu = None;
+        let menu_open = self.menu.is_some();
         egui::Frame::new()
             .fill(rgb(self.palette.background))
             .inner_margin(egui::Margin::same(4))
@@ -75,12 +112,25 @@ impl TerminalView {
                                         return;
                                     }
                                     if row >= visible.start {
-                                        let job = self.row_job(line, part * columns, columns);
-                                        ui.add(
-                                            egui::Label::new(job)
+                                        let (job, links) =
+                                            self.row_job(line, part * columns, columns);
+                                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                        let response = ui.add(
+                                            egui::Label::new(galley.clone())
                                                 .wrap_mode(egui::TextWrapMode::Extend)
                                                 .selectable(true),
                                         );
+                                        if !links.is_empty() {
+                                            let (clicked, menu) = link_interaction(
+                                                ui, &response, &galley, &links, line, menu_open,
+                                            );
+                                            if clicked.is_some() {
+                                                action = clicked;
+                                            }
+                                            if menu.is_some() {
+                                                new_menu = menu;
+                                            }
+                                        }
                                     }
                                     row += 1;
                                 }
@@ -88,15 +138,48 @@ impl TerminalView {
                         });
                 });
             });
-        size
+        if new_menu.is_some() {
+            self.menu = new_menu;
+        }
+        if let Some(chosen) = self.show_menu(ui.ctx()) {
+            action = Some(chosen);
+        }
+        ViewOutput { size, action }
     }
 
-    /// Layout for `count` characters of `line` starting at character `start`.
-    fn row_job(&self, line: &Line, start: usize, count: usize) -> LayoutJob {
+    fn show_menu(&mut self, ctx: &egui::Context) -> Option<LinkAction> {
+        let menu = self.menu.as_ref()?;
+        let mut chosen = None;
+        let area = egui::Area::new(egui::Id::new("mxp_link_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu.position)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for (label, item) in &menu.items {
+                        if ui.button(label).clicked() {
+                            chosen = Some(item.clone());
+                        }
+                    }
+                });
+            });
+        let pressed_elsewhere =
+            ctx.input(|i| i.pointer.primary_pressed()) && !area.response.contains_pointer();
+        if chosen.is_some() || pressed_elsewhere || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.menu = None;
+        }
+        chosen
+    }
+
+    /// Layout for `count` characters of `line` starting at character `start`,
+    /// plus the character ranges of links in that row.
+    fn row_job(&self, line: &Line, start: usize, count: usize) -> (LayoutJob, RowLinks) {
         let font = self.font();
         let mut job = LayoutJob::default();
+        let mut links = RowLinks::new();
         let mut skip = start;
         let mut remaining = count;
+        let mut position = 0;
         for span in &line.spans {
             if remaining == 0 {
                 break;
@@ -107,8 +190,13 @@ impl TerminalView {
                 continue;
             }
             let text: String = span.text.chars().skip(skip).take(remaining).collect();
-            remaining -= text.chars().count();
+            let taken = text.chars().count();
+            remaining -= taken;
             skip = 0;
+            if let Some(link) = &span.link {
+                links.push((position, position + taken, link.clone()));
+            }
+            position += taken;
             job.append(&text, 0.0, self.format(span, &font));
         }
         if job.sections.is_empty() {
@@ -119,7 +207,7 @@ impl TerminalView {
                 TextFormat::simple(font, rgb(self.palette.foreground)),
             );
         }
-        job
+        (job, links)
     }
 
     fn format(&self, span: &Span, font: &FontId) -> TextFormat {
@@ -130,7 +218,7 @@ impl TerminalView {
         if let Some(bg) = colors.bg {
             format.background = rgb(bg);
         }
-        if span.style.underline {
+        if span.style.underline || span.link.is_some() {
             format.underline = Stroke::new(1.0_f32, fg);
         }
         if span.style.strikethrough {
@@ -140,10 +228,122 @@ impl TerminalView {
     }
 }
 
+/// Hover cursor, tooltip and clicks on a row that contains links. Returns a
+/// left-click action and/or a right-click menu.
+fn link_interaction(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    galley: &Arc<egui::Galley>,
+    links: &RowLinks,
+    line: &Line,
+    menu_open: bool,
+) -> (Option<LinkAction>, Option<LinkMenu>) {
+    let Some(pointer) = response.hover_pos() else {
+        return (None, None);
+    };
+    let offset = pointer - response.rect.min;
+    if offset.x > galley.size().x {
+        return (None, None);
+    }
+    let index = galley.cursor_from_pos(offset).index;
+    let Some((_, _, link)) = links
+        .iter()
+        .find(|(start, end, _)| index >= *start && index < *end)
+    else {
+        return (None, None);
+    };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    if let Some(hint) = link.hint().filter(|_| !menu_open) {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            response.id.with("link_hint"),
+            egui::PopupAnchor::Pointer,
+        )
+        .show(|ui| ui.label(hint));
+    }
+    let items = link_actions(link, &line.link_text(link));
+    if response.clicked() {
+        return (items.into_iter().next().map(|(_, a)| a), None);
+    }
+    if response.secondary_clicked() && !items.is_empty() {
+        let menu = LinkMenu {
+            position: pointer,
+            items,
+        };
+        return (None, Some(menu));
+    }
+    (None, None)
+}
+
+/// The actions a link offers, default first, with menu labels.
+fn link_actions(link: &Link, text: &str) -> Vec<(String, LinkAction)> {
+    match link {
+        Link::Send {
+            commands,
+            hints,
+            prompt,
+        } => {
+            // With more hints than commands, the first hint is the tooltip
+            // and the rest label the commands (MXP convention).
+            let labels = if hints.len() > commands.len() {
+                &hints[1..]
+            } else {
+                &hints[..]
+            };
+            commands
+                .iter()
+                .enumerate()
+                .map(|(i, command)| {
+                    let command = command.replace("&text;", text);
+                    let label = labels.get(i).cloned().unwrap_or_else(|| command.clone());
+                    let action = if *prompt {
+                        LinkAction::Prompt(command)
+                    } else {
+                        LinkAction::Send(command)
+                    };
+                    (label, action)
+                })
+                .collect()
+        }
+        Link::Url { href, .. } => vec![(href.clone(), LinkAction::OpenUrl(href.clone()))],
+    }
+}
+
 fn rgb([r, g, b]: Rgb) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
 fn cells(pixels: f32, cell: f32) -> usize {
     (pixels / cell).floor().clamp(1.0, 1000.0) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_link_actions_substitute_text_and_label_with_hints() {
+        let link = Link::Send {
+            commands: vec!["get &text;".into(), "look &text;".into()],
+            hints: vec!["Sword".into(), "Get it".into(), "Look at it".into()],
+            prompt: false,
+        };
+        assert_eq!(
+            link_actions(&link, "sword"),
+            vec![
+                ("Get it".into(), LinkAction::Send("get sword".into())),
+                ("Look at it".into(), LinkAction::Send("look sword".into())),
+            ]
+        );
+        let prompt = Link::Send {
+            commands: vec!["say ".into()],
+            hints: vec![],
+            prompt: true,
+        };
+        assert_eq!(
+            link_actions(&prompt, "x"),
+            vec![("say ".into(), LinkAction::Prompt("say ".into()))]
+        );
+    }
 }

@@ -21,6 +21,8 @@ pub enum AnsiEvent {
     /// `ESC [ … m`. Each group holds a parameter and its `:` sub-parameters;
     /// missing numbers are 0. `ESC [ m` gives `[[0]]`.
     Sgr(Vec<Vec<u16>>),
+    /// `ESC [ n z`: MXP line/mode control.
+    MxpMode(u16),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -180,8 +182,15 @@ impl AnsiParser {
             }
             '\x40'..='\x7e' => {
                 self.end_parameter();
-                if ch == 'm' && !self.unusual && !ignoring {
-                    events.push(AnsiEvent::Sgr(std::mem::take(&mut self.params)));
+                if !self.unusual && !ignoring {
+                    match ch {
+                        'm' => events.push(AnsiEvent::Sgr(std::mem::take(&mut self.params))),
+                        'z' => {
+                            let mode = self.params.first().and_then(|g| g.first()).copied();
+                            events.push(AnsiEvent::MxpMode(mode.unwrap_or(0)));
+                        }
+                        _ => {}
+                    }
                 }
                 State::Ground
             }
@@ -272,6 +281,12 @@ mod tests {
         expected.extend(prints("c"));
         expected.extend(prints("d"));
         assert_eq!(parse("a\x1b[2Jb\x1b[?25lc\x1b(Bd"), expected);
+    }
+
+    #[test]
+    fn mxp_mode_sequence() {
+        assert_eq!(parse("\x1b[1z"), vec![AnsiEvent::MxpMode(1)]);
+        assert_eq!(parse("\x1b[z"), vec![AnsiEvent::MxpMode(0)]);
     }
 
     #[test]

@@ -16,8 +16,14 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   - 16 / 256 / truecolor, bold-as-bright, dim, italic, underline,
     strikethrough, inverse, hidden
   - line assembly, prompts (GA/EOR) with your command echoed after them
+- MUD protocols (`src/protocols/`): MCCP2 compression, GMCP, MSDP, MSSP,
+  CHARSET, and MXP (styles, clickable `SEND`/web links, custom elements)
+- Text encodings: UTF-8 with automatic Latin-1 fallback, Latin-1, CP437
 - Styled output with terminal-style wrapping, 10 000-line scrollback,
-  selectable text; View menu for font size and color palette
+  selectable text; View menu for font size, color palette, encoding and
+  protocol switches
+- Status panel with HP/mana-style gauges and a browser for all GMCP/MSDP/MSSP
+  data; protocol badges in the top bar
 - Command input with Enter-to-send; typing always goes to the command line
 - Unit, fragmentation, pipeline and mock-server integration tests
 
@@ -30,15 +36,17 @@ src/
 ├── lib.rs          library crate: everything testable without the GUI
 ├── main.rs         desktop app entry point
 ├── telnet/         protocol engine (no I/O): decoder, encoder, negotiation, session
-├── terminal/       UTF-8, ANSI parser, styles, palette, scrollback (no GUI)
+├── protocols/      MCCP, GMCP, MSDP/MSSP, CHARSET, MXP parsing
+├── terminal/       encodings, ANSI parser, MXP state, styles, palette, scrollback
 ├── network/        Tokio connection task, talks to the app through channels
-└── ui/             egui application (terminal_view.rs renders the terminal)
+└── ui/             egui application: terminal_view.rs, status_panel.rs
 tests/
 ├── telnet_tests.rs       Telnet fragmentation (every split point, every chunk size)
 ├── terminal_tests.rs     terminal fragmentation and Telnet-to-terminal pipeline
 └── integration_tests.rs  real TCP against a local mock server
 examples/
-└── demo_server.rs        local test MUD for trying the client
+├── demo_server.rs        local test MUD exercising every supported protocol
+└── probe.rs              headless compatibility probe for real servers
 ```
 
 ## Documentation
@@ -66,8 +74,19 @@ cargo run --example demo_server        # terminal 1: test MUD on 127.0.0.1:4000
 cargo run --release -- localhost 4000  # terminal 2
 ```
 
-It shows a color/UTF-8 test card, a prompt, a masked password, and the
-commands `colors`, `long`, `spam` and `quit`.
+It negotiates every supported protocol (MCCP, GMCP, MSDP, MSSP, CHARSET,
+MXP), shows a color/UTF-8 test card, a masked password prompt, clickable MXP
+exits and items, and live HP gauges. Commands: `look`, `mxp`, `latin1`,
+`hit`, `heal`, `colors`, `long`, `spam`, `quit`.
+
+### Check a server's compatibility
+
+```sh
+cargo run --example probe -- discworld.starturtle.net 23
+```
+
+Connects without logging in, then prints the negotiated protocols, GMCP
+packages, MSSP info and the first screen of text.
 
 On Linux, eframe needs the X11/Wayland development packages. On Debian/Ubuntu:
 
@@ -82,6 +101,6 @@ and runs the release build on Linux under Xvfb connected to the demo server.
 ## Current limitations
 
 Bold text is shown as a brighter color (no bold font weight yet); cursor
-movement sequences are ignored; only UTF-8 servers are supported. MCCP, GMCP,
-MSDP, MXP, CHARSET, search, logging, profiles and scripting are not
-implemented yet.
+movement sequences are ignored; MXP images/sounds/frames are not supported;
+settings are not saved yet. Profiles, search, logging, aliases, triggers and
+scripting come in later phases.

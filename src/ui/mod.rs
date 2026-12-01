@@ -1,3 +1,4 @@
+mod status_panel;
 mod terminal_view;
 
 use eframe::egui;
@@ -5,15 +6,26 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use mudforge::network::{self, ConnectionHandle, NetworkEvent};
-use mudforge::telnet::TelnetConfig;
-use mudforge::terminal::{Palette, Terminal};
-use terminal_view::TerminalView;
+use mudforge::telnet::{Protocols, SessionEvent, TelnetConfig};
+use mudforge::terminal::{Encoding, Palette, Terminal};
+use status_panel::MudData;
+use terminal_view::{LinkAction, TerminalView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
     Disconnected,
     Connecting,
     Connected,
+}
+
+/// Protocol state of the current connection, for the indicators.
+#[derive(Debug, Default)]
+struct ProtocolStatus {
+    compressing: bool,
+    mxp: bool,
+    gmcp: bool,
+    msdp: bool,
+    charset: Option<String>,
 }
 
 pub struct MudForgeApp {
@@ -24,12 +36,19 @@ pub struct MudForgeApp {
     command: String,
     terminal: Terminal,
     view: TerminalView,
+    data: MudData,
     connection: Option<ConnectionHandle>,
     events: Option<mpsc::UnboundedReceiver<NetworkEvent>>,
     state: ConnectionState,
     /// Server is echoing input (e.g. password prompt): mask and don't echo.
     remote_echo: bool,
     status: String,
+    protocol_status: ProtocolStatus,
+    /// Protocols to offer on the next connection.
+    protocols: Protocols,
+    /// Text encoding chosen in the View menu.
+    encoding: Encoding,
+    show_status_panel: bool,
     /// Output area size in characters, as last measured.
     window_size: (u16, u16),
     focus_command: bool,
@@ -50,11 +69,16 @@ impl MudForgeApp {
             command: String::new(),
             terminal: Terminal::default(),
             view: TerminalView::default(),
+            data: MudData::default(),
             connection: None,
             events: None,
             state: ConnectionState::Disconnected,
             remote_echo: false,
             status: "Not connected".into(),
+            protocol_status: ProtocolStatus::default(),
+            protocols: Protocols::default(),
+            encoding: Encoding::default(),
+            show_status_panel: true,
             window_size: TelnetConfig::default().window_size,
             focus_command: false,
         };
@@ -80,9 +104,13 @@ impl MudForgeApp {
         let ctx = self.ctx.clone();
         let config = TelnetConfig {
             window_size: self.window_size,
+            protocols: self.protocols,
             ..TelnetConfig::default()
         };
         self.terminal.reset_stream();
+        self.terminal.set_encoding(self.encoding);
+        self.data.clear();
+        self.protocol_status = ProtocolStatus::default();
         self.terminal
             .system(&format!("[Connecting to {host}:{port}...]"));
         let (handle, events) = network::connect(
@@ -105,13 +133,12 @@ impl MudForgeApp {
         self.events = None;
         self.state = ConnectionState::Disconnected;
         self.remote_echo = false;
+        self.protocol_status = ProtocolStatus::default();
         self.status = "Disconnected by user".into();
         self.terminal.system("[Disconnected by user]");
     }
 
-    fn send_command(&mut self) {
-        // Blank lines are sent too: many MUDs use them ("press return").
-        let command = std::mem::take(&mut self.command);
+    fn send(&mut self, command: String) {
         let Some(connection) = &self.connection else {
             return;
         };
@@ -120,6 +147,12 @@ impl MudForgeApp {
             Ok(()) => {}
             Err(error) => self.terminal.system(&format!("[Send failed: {error}]")),
         }
+    }
+
+    fn send_command(&mut self) {
+        // Blank lines are sent too: many MUDs use them ("press return").
+        let command = std::mem::take(&mut self.command);
+        self.send(command);
     }
 
     fn poll_network(&mut self) {
@@ -140,6 +173,7 @@ impl MudForgeApp {
                 NetworkEvent::Disconnected(reason) => {
                     self.state = ConnectionState::Disconnected;
                     self.remote_echo = false;
+                    self.protocol_status = ProtocolStatus::default();
                     self.status = format!("Disconnected: {reason}");
                     self.terminal.reset_stream();
                     self.terminal.system(&format!("[Disconnected: {reason}]"));
@@ -150,7 +184,67 @@ impl MudForgeApp {
                 NetworkEvent::Prompt => self.terminal.prompt(),
                 NetworkEvent::RemoteEcho(on) => self.remote_echo = on,
                 NetworkEvent::Status(status) => self.status = status,
-                NetworkEvent::Protocol(_) => {}
+                NetworkEvent::Protocol(event) => self.protocol_event(event),
+            }
+        }
+        // MXP VERSION/SUPPORT answers.
+        for reply in self.terminal.take_replies() {
+            if let Some(connection) = &self.connection {
+                let _ = connection.send_line(reply);
+            }
+        }
+    }
+
+    fn protocol_event(&mut self, event: SessionEvent) {
+        let status = &mut self.protocol_status;
+        match event {
+            SessionEvent::Compression(on) => status.compressing = on,
+            SessionEvent::Mxp(on) => {
+                status.mxp = on;
+                self.terminal.set_mxp(on);
+            }
+            SessionEvent::Charset(name) => {
+                // The server's choice applies unless the user picked a fixed
+                // encoding in the View menu.
+                // Auto already decodes UTF-8 (and tolerates stray Latin-1),
+                // so only a non-UTF-8 agreement changes the decoder.
+                if self.encoding == Encoding::Auto
+                    && let Some(encoding) = Encoding::from_charset(&name)
+                    && encoding != Encoding::Utf8
+                {
+                    self.terminal.set_encoding(encoding);
+                }
+                status.charset = Some(name);
+            }
+            SessionEvent::Gmcp(message) => {
+                status.gmcp = true;
+                self.data.set_gmcp(&message.package, message.data);
+            }
+            SessionEvent::Msdp(variables) => {
+                status.msdp = true;
+                self.data.set_msdp(variables);
+            }
+            SessionEvent::Mssp(variables) => self.data.set_mssp(variables),
+            _ => {}
+        }
+    }
+
+    fn link_action(&mut self, action: LinkAction) {
+        match action {
+            LinkAction::Send(command) => self.send(command),
+            LinkAction::Prompt(command) => {
+                self.command = command;
+                self.focus_command = true;
+            }
+            LinkAction::OpenUrl(url) => {
+                // Only web links; never file: or other schemes from a server.
+                let lower = url.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") {
+                    self.ctx.open_url(egui::OpenUrl::new_tab(url));
+                } else {
+                    self.terminal
+                        .system(&format!("[Not opening non-web link: {url}]"));
+                }
             }
         }
     }
@@ -171,6 +265,7 @@ impl MudForgeApp {
                     .step_by(1.0)
                     .text("Font size"),
             );
+            ui.checkbox(&mut self.show_status_panel, "Status panel (GMCP/MSDP)");
             ui.separator();
             ui.label("Colors");
             for (name, preset) in Palette::PRESETS {
@@ -188,11 +283,54 @@ impl MudForgeApp {
                 "Show bold colors as bright",
             );
             ui.separator();
+            ui.label("Text encoding");
+            for encoding in Encoding::ALL {
+                if ui
+                    .radio(self.encoding == encoding, encoding.label())
+                    .clicked()
+                {
+                    self.encoding = encoding;
+                    self.terminal.set_encoding(encoding);
+                }
+            }
+            ui.separator();
+            ui.menu_button("Protocols (next connection)", |ui| {
+                let p = &mut self.protocols;
+                ui.checkbox(&mut p.mccp, "MCCP compression");
+                ui.checkbox(&mut p.gmcp, "GMCP");
+                ui.checkbox(&mut p.msdp, "MSDP");
+                ui.checkbox(&mut p.mssp, "MSSP");
+                ui.checkbox(&mut p.mxp, "MXP");
+                ui.checkbox(&mut p.charset, "CHARSET");
+            });
+            ui.separator();
             if ui.button("Clear scrollback").clicked() {
                 self.terminal.clear();
                 ui.close();
             }
         });
+    }
+
+    fn protocol_badges(&self, ui: &mut egui::Ui) {
+        let status = &self.protocol_status;
+        let badge = |ui: &mut egui::Ui, on: bool, text: &str, tip: &str| {
+            if on {
+                ui.label(egui::RichText::new(text).small().strong())
+                    .on_hover_text(tip);
+            }
+        };
+        badge(
+            ui,
+            status.compressing,
+            "MCCP",
+            "Server output is compressed",
+        );
+        badge(ui, status.gmcp, "GMCP", "Receiving GMCP data");
+        badge(ui, status.msdp, "MSDP", "Receiving MSDP data");
+        badge(ui, status.mxp, "MXP", "MXP tags and links enabled");
+        if let Some(charset) = &status.charset {
+            badge(ui, true, charset, "Character set agreed with the server");
+        }
     }
 }
 
@@ -238,6 +376,7 @@ impl eframe::App for MudForgeApp {
                 }
                 ui.separator();
                 ui.label(&self.status);
+                self.protocol_badges(ui);
             });
         });
 
@@ -274,10 +413,23 @@ impl eframe::App for MudForgeApp {
             });
         });
 
-        let size = egui::CentralPanel::default()
+        if self.show_status_panel && !self.data.is_empty() {
+            egui::SidePanel::right("status_panel")
+                .resizable(true)
+                .default_width(260.0)
+                .show(ctx, |ui| {
+                    ui.heading("Status");
+                    self.data.show(ui);
+                });
+        }
+
+        let output = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.view.show(ui, &self.terminal))
             .inner;
-        self.report_window_size(size);
+        self.report_window_size(output.size);
+        if let Some(action) = output.action {
+            self.link_action(action);
+        }
     }
 }
