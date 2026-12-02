@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.12` (Phase 5 client features, mapper)
+**Current version:** `v0.5.13` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,28 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Speedwalks and imported directions (`v0.5.13`)
+
+- New `mapper::speedwalk`: `2s6e3n` style routes (a count repeats the
+  next of `n s e w u d`; no diagonals, so `sw` is south then west) and
+  `(open south)` commands in parentheses.
+- **Typed speedwalks:** a command starting with the speedwalk prefix
+  (Settings > General, default `.`) and then a digit, direction or `(` is
+  walked: `.2s6e3n`. Aliases can produce them. Sent through the same spam
+  guard as map walks. Anything else starting with `.` is sent as typed.
+- **Import directions** on the Map tab: paste a directions help page
+  (`(5-15) Haven Lake - 2s6e3n`, `Name:` then a speedwalk line, `- ...`
+  continuation lines). Each route becomes a location starting with
+  `recall`, or, when its speedwalk starts with `[Somewhere]`, starting
+  there with a "Starts at" note. Level ranges go into the note. Preview
+  before importing; routes with a name already taken are kept by default.
+- Locations have a **note** (shown on hover in the list, editable in the
+  route editor).
+
+Validation: 6 new tests (speedwalk syntax and errors, typed prefix, a
+whole directions page); a real HavenMUD directions page imported 23 of 23
+routes. All tests pass; clippy and rustfmt clean.
 
 ### No console window on Windows (`v0.5.12`)
 

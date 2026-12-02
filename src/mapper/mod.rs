@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod speedwalk;
+
 /// Format version written into map files.
 const MAP_VERSION: u32 = 1;
 
@@ -133,6 +135,10 @@ pub struct Location {
     #[serde(default)]
     pub to: Option<RoomId>,
     pub commands: Vec<String>,
+    /// Free text shown with the route, e.g. its level range or where it
+    /// starts when that is not recall.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// Collects the commands sent while recording a route.
@@ -170,6 +176,7 @@ impl RouteRecorder {
             from: self.from,
             to,
             commands: self.commands,
+            note: String::new(),
         }
     }
 }
@@ -1088,6 +1095,7 @@ mod tests {
             from: Some(701),
             to: Some(900),
             commands: commands.iter().map(|c| c.to_string()).collect(),
+            note: String::new(),
         };
         let mut map = WorldMap::new();
         map.save_location(route("Lake", &["recall", "south"]));
@@ -1173,6 +1181,7 @@ mod tests {
             from: Some(1),
             to: Some(2),
             commands: vec!["north".into()],
+            note: "Levels 1-10".into(),
         });
         map.save(&path).unwrap();
         assert!(!map.is_dirty());

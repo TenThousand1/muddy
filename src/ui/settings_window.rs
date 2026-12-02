@@ -412,6 +412,13 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings, profile: Option<&str>) {
             ui.label("History size");
             ui.add(egui::DragValue::new(&mut input.history_size).range(10..=10_000));
             ui.end_row();
+            ui.label("Speedwalk prefix");
+            ui.add(egui::TextEdit::singleline(&mut input.speedwalk_prefix).desired_width(40.0))
+                .on_hover_text(
+                    "Type this then a speedwalk to walk it: .2s6e3n sends south twice, east six \
+                     times, north three times; (open south) is sent as typed. Empty to disable.",
+                );
+            ui.end_row();
 
             let look = &mut settings.appearance;
             let layout = muddy::config::layout_in(

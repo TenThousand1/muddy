@@ -479,7 +479,18 @@ impl Session {
         match expand_input(input, &self.aliases, &settings.input.command_separator) {
             Ok(commands) => {
                 for command in commands {
-                    self.send_player(&command, echo);
+                    match muddy::mapper::speedwalk::typed(
+                        &command,
+                        &settings.input.speedwalk_prefix,
+                    ) {
+                        Some(Ok(steps)) => {
+                            self.send_route("speedwalk", &steps, settings);
+                        }
+                        Some(Err(error)) => self
+                            .terminal
+                            .system(&format!("[Speedwalk not sent: {error}]")),
+                        None => self.send_player(&command, echo),
+                    }
                 }
             }
             Err(error) => self.terminal.system(&format!("[Not sent: {error}]")),
@@ -652,6 +663,32 @@ impl Session {
                         "[Location {original} not changed: the name is taken or the route is empty]"
                     ));
                 }
+                self.focus_command = true;
+            }
+            MapAction::Import {
+                locations,
+                keep_existing,
+            } => {
+                let (mut added, mut kept) = (0, 0);
+                {
+                    let mut map = self.map.borrow_mut();
+                    for location in locations {
+                        if keep_existing && map.location(&location.name).is_some() {
+                            kept += 1;
+                        } else if map.save_location(location) {
+                            added += 1;
+                        }
+                    }
+                }
+                self.map_touched();
+                let kept = if kept > 0 {
+                    format!(", kept {kept} of yours with the same name")
+                } else {
+                    String::new()
+                };
+                self.terminal.system(&format!(
+                    "[Imported {added} locations{kept}. Routes start with recall: check that recall takes you where the directions start]"
+                ));
                 self.focus_command = true;
             }
         }

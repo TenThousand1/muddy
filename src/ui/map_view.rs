@@ -4,7 +4,9 @@
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
-use muddy::mapper::{Location, Position, Room, RoomId, RouteRecorder, WorldMap, direction_offset};
+use muddy::mapper::{
+    Location, Position, Room, RoomId, RouteRecorder, WorldMap, direction_offset, speedwalk,
+};
 
 /// Grid square size in points at zoom 1.
 const CELL: f32 = 26.0;
@@ -35,6 +37,12 @@ pub enum MapAction {
         original: String,
         location: Location,
     },
+    /// Save routes read from a directions help page. With `keep_existing`,
+    /// routes whose name is already taken are skipped.
+    Import {
+        locations: Vec<Location>,
+        keep_existing: bool,
+    },
 }
 
 /// A saved route open in the editor.
@@ -43,8 +51,16 @@ struct RouteEdit {
     /// The route's name when the editor opened.
     original: String,
     name: String,
+    note: String,
     /// One command per line.
     commands: String,
+}
+
+/// The Import directions window's text and choice.
+#[derive(Debug, Clone)]
+struct ImportDraft {
+    page: String,
+    keep_existing: bool,
 }
 
 impl RouteEdit {
@@ -72,6 +88,8 @@ pub struct MapView {
     route_name: String,
     /// The saved route being edited, if the editor is open.
     editing: Option<RouteEdit>,
+    /// The Import directions window, if open.
+    importing: Option<ImportDraft>,
 }
 
 impl Default for MapView {
@@ -83,6 +101,7 @@ impl Default for MapView {
             follow: true,
             route_name: String::new(),
             editing: None,
+            importing: None,
         }
     }
 }
@@ -155,6 +174,9 @@ impl MapView {
             action = Some(chosen);
         }
         if let Some(chosen) = self.route_editor(ui.ctx(), map) {
+            action = Some(chosen);
+        }
+        if let Some(chosen) = self.import_window(ui.ctx(), map) {
             action = Some(chosen);
         }
 
@@ -321,10 +343,19 @@ impl MapView {
             .resizable(true)
             .default_width(320.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut edit.name);
-                });
+                egui::Grid::new("route_editor_fields")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut edit.name);
+                        ui.end_row();
+                        ui.label("Note");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut edit.note)
+                                .hint_text("e.g. Levels 5-15, read the sign"),
+                        );
+                        ui.end_row();
+                    });
                 ui.label("Commands, one per line, sent in order:");
                 ui.add(
                     egui::TextEdit::multiline(&mut edit.commands)
@@ -363,6 +394,7 @@ impl MapView {
                                 from: saved.from,
                                 to: saved.to,
                                 commands,
+                                note: edit.note.trim().to_string(),
                             },
                         });
                         done = true;
@@ -374,6 +406,102 @@ impl MapView {
             });
         if done || !open {
             self.editing = None;
+        }
+        action
+    }
+
+    /// The window for pasting a MUD directions help page (`help
+    /// chester_dirs` and the like) and saving its routes as locations.
+    fn import_window(&mut self, ctx: &egui::Context, map: &WorldMap) -> Option<MapAction> {
+        let draft = self.importing.as_mut()?;
+        let imported = speedwalk::import_directions(&draft.page);
+        let mut action = None;
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("Import directions")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Paste a directions help page. Each line like \
+                     \"(5-15) Haven Lake - 2s6e3n\" becomes a location that starts \
+                     with recall; one starting \"[Somewhere]\" starts there instead.",
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("import_page")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut draft.page)
+                                .desired_rows(10)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("(5-15)  Haven Lake  - 2s6e3n"),
+                        );
+                    });
+                ui.separator();
+                let taken = imported
+                    .routes
+                    .iter()
+                    .filter(|r| map.location(&r.location.name).is_some())
+                    .count();
+                ui.label(format!("{} routes found", imported.routes.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt("import_preview")
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for route in &imported.routes {
+                            let location = &route.location;
+                            let steps = location
+                                .commands
+                                .iter()
+                                .filter(|c| c.as_str() != "recall")
+                                .count();
+                            let mut line = format!("{}: {steps} steps", location.name);
+                            if !location.note.is_empty() {
+                                line.push_str(&format!(" ({})", location.note));
+                            }
+                            if map.location(&location.name).is_some() {
+                                line.push_str(if draft.keep_existing {
+                                    " [yours kept]"
+                                } else {
+                                    " [replaces yours]"
+                                });
+                            }
+                            ui.label(line).on_hover_text(location.commands.join(", "));
+                        }
+                        for problem in &imported.problems {
+                            ui.colored_label(RECORDING, format!("Not read: {problem}"));
+                        }
+                    });
+                if taken > 0 {
+                    ui.checkbox(
+                        &mut draft.keep_existing,
+                        format!("Keep my {taken} locations that have the same name"),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let ready = !imported.routes.is_empty();
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Import"))
+                        .on_disabled_hover_text("No routes found yet")
+                        .clicked()
+                    {
+                        action = Some(MapAction::Import {
+                            locations: imported.routes.iter().map(|r| r.location.clone()).collect(),
+                            keep_existing: draft.keep_existing,
+                        });
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = true;
+                    }
+                });
+            });
+        if done || !open {
+            self.importing = None;
         }
         action
     }
@@ -432,36 +560,60 @@ impl MapView {
                 {
                     action = Some(MapAction::StartRecording);
                 }
+                if ui
+                    .button("Import")
+                    .on_hover_text(
+                        "Make locations from a directions help page, e.g. help chester_dirs",
+                    )
+                    .clicked()
+                {
+                    self.importing = Some(ImportDraft {
+                        page: String::new(),
+                        keep_existing: true,
+                    });
+                }
                 let locations = map.locations();
                 if !locations.is_empty() {
                     ui.menu_button(format!("Locations ({})", locations.len()), |ui| {
-                        for location in locations {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button("Go")
-                                    .on_hover_text(location.commands.join(", "))
-                                    .clicked()
-                                {
-                                    action = Some(MapAction::Go(location.name.clone()));
-                                    ui.close();
-                                }
-                                ui.label(&location.name);
-                                ui.menu_button("...", |ui| {
-                                    if ui.button("Edit").clicked() {
-                                        self.editing = Some(RouteEdit {
-                                            original: location.name.clone(),
-                                            name: location.name.clone(),
-                                            commands: location.commands.join("\n"),
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                for location in locations {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .button("Go")
+                                            .on_hover_text(location.commands.join(", "))
+                                            .clicked()
+                                        {
+                                            action = Some(MapAction::Go(location.name.clone()));
+                                            ui.close();
+                                        }
+                                        let label = ui.label(&location.name);
+                                        if !location.note.is_empty() {
+                                            label.on_hover_text(&location.note);
+                                        }
+                                        ui.menu_button("...", |ui| {
+                                            if ui.button("Edit").clicked() {
+                                                self.editing = Some(RouteEdit {
+                                                    original: location.name.clone(),
+                                                    name: location.name.clone(),
+                                                    note: location.note.clone(),
+                                                    commands: location.commands.join("\n"),
+                                                });
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button(format!("Delete {}", location.name))
+                                                .clicked()
+                                            {
+                                                action =
+                                                    Some(MapAction::Delete(location.name.clone()));
+                                                ui.close();
+                                            }
                                         });
-                                        ui.close();
-                                    }
-                                    if ui.button(format!("Delete {}", location.name)).clicked() {
-                                        action = Some(MapAction::Delete(location.name.clone()));
-                                        ui.close();
-                                    }
-                                });
+                                    });
+                                }
                             });
-                        }
                     });
                 }
             }

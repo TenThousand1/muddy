@@ -240,6 +240,9 @@ pub struct InputSettings {
     /// Show sent commands in the output.
     pub echo_commands: bool,
     pub history_size: usize,
+    /// A command starting with this is a speedwalk (`.2s6e3n`); empty
+    /// disables.
+    pub speedwalk_prefix: String,
 }
 
 impl Default for InputSettings {
@@ -248,6 +251,7 @@ impl Default for InputSettings {
             command_separator: ";".into(),
             echo_commands: true,
             history_size: 500,
+            speedwalk_prefix: ".".into(),
         }
     }
 }

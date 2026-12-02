@@ -45,7 +45,10 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   directions alternate spellings so servers' spam guards never trip. One
   map per server, shared by tabs on it (alts)
 - Locations: record the commands of a walk (doors included), save it by
-  name, edit it, and walk it again with one click
+  name, edit it, and walk it again with one click; or import a whole MUD
+  directions help page (`(5-15) Haven Lake - 2s6e3n`) as locations
+- Speedwalks: type `.2s6e3n` to walk south twice, east six times, north
+  three times (`(open south)` sends a command on the way)
 - Side tabs, pop-out windows and status bars are saved per profile, so
   another MUD starts clean
 - Scrollback search (Ctrl+F) and per-session log files
