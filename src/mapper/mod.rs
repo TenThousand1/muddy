@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod speedwalk;
+pub mod sync;
 
 /// Format version written into map files.
 const MAP_VERSION: u32 = 1;
@@ -80,9 +81,29 @@ pub struct WorldMap {
     /// Saved routes, in the order they were made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     locations: Vec<Location>,
+    /// When each route was last saved or edited (Unix seconds), by lower-
+    /// case name. Lets [`WorldMap::merge`] pick the newer of two copies.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    location_times: BTreeMap<String, u64>,
+    /// Routes deleted or renamed away, with when (Unix seconds), by lower-
+    /// case name, so a merge does not bring them back from an older copy.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deleted_locations: BTreeMap<String, u64>,
     /// Changed since the last save.
     #[serde(skip)]
     dirty: bool,
+}
+
+/// Now, in Unix seconds.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The key routes are timed and deleted under.
+fn location_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 fn map_version() -> u32 {
@@ -254,6 +275,7 @@ impl WorldMap {
         if location.name.trim().is_empty() || location.commands.is_empty() {
             return false;
         }
+        let key = location_key(&location.name);
         match self
             .locations
             .iter_mut()
@@ -262,6 +284,8 @@ impl WorldMap {
             Some(old) => *old = location,
             None => self.locations.push(location),
         }
+        self.deleted_locations.remove(&key);
+        self.location_times.insert(key, now_secs());
         self.dirty = true;
         true
     }
@@ -272,7 +296,12 @@ impl WorldMap {
         self.locations
             .retain(|location| !location.name.eq_ignore_ascii_case(name.trim()));
         let removed = self.locations.len() != before;
-        self.dirty |= removed;
+        if removed {
+            let key = location_key(name);
+            self.location_times.remove(&key);
+            self.deleted_locations.insert(key, now_secs());
+            self.dirty = true;
+        }
         removed
     }
 
@@ -301,10 +330,173 @@ impl WorldMap {
             return false;
         }
         if self.locations[index] != location {
+            let now = now_secs();
+            let (old_key, new_key) = (location_key(original), location_key(name));
+            if old_key != new_key {
+                // Renamed: the old name is gone everywhere, not just here.
+                self.location_times.remove(&old_key);
+                self.deleted_locations.insert(old_key, now);
+            }
+            self.deleted_locations.remove(&new_key);
+            self.location_times.insert(new_key, now);
             self.locations[index] = location;
             self.dirty = true;
         }
         true
+    }
+
+    /// Adds what `other` (the same server's map from another machine) knows
+    /// and this one does not. Rooms: new rooms are added, placed next to
+    /// rooms both maps share so the layouts line up; exits and learned
+    /// doors are combined; a note fills an empty one. Locations: of two
+    /// copies the newer edit wins, and a delete or rename newer than every
+    /// copy removes it. Returns how many rooms were added.
+    pub fn merge(&mut self, other: &WorldMap) -> usize {
+        let mut changed = false;
+        let mut missing: Vec<&Room> = Vec::new();
+        for theirs in other.rooms.values() {
+            let Some(ours) = self.rooms.get_mut(&theirs.id) else {
+                missing.push(theirs);
+                continue;
+            };
+            for (field, value) in [
+                (&mut ours.name, &theirs.name),
+                (&mut ours.area, &theirs.area),
+                (&mut ours.environment, &theirs.environment),
+                (&mut ours.note, &theirs.note),
+            ] {
+                if field.is_empty() && !value.is_empty() {
+                    *field = value.clone();
+                    changed = true;
+                }
+            }
+            for (direction, target) in &theirs.exits {
+                if !ours.exits.contains_key(direction) {
+                    ours.exits.insert(direction.clone(), *target);
+                    changed = true;
+                }
+            }
+            for (direction, commands) in &theirs.doors {
+                if !ours.doors.contains_key(direction) {
+                    ours.doors.insert(direction.clone(), commands.clone());
+                    changed = true;
+                }
+            }
+        }
+
+        // New rooms: place each next to a room already on this map, through
+        // an exit either way, repeating so chains of new rooms follow.
+        let added = missing.len();
+        loop {
+            let mut progress = false;
+            missing.retain(|theirs| {
+                let beside = theirs
+                    .exits
+                    .iter()
+                    .find_map(|(direction, target)| {
+                        let step = direction_offset(direction)?;
+                        Some(self.rooms.get(target)?.position.back(step))
+                    })
+                    .or_else(|| {
+                        self.rooms.values().find_map(|ours| {
+                            ours.exits.iter().find_map(|(direction, target)| {
+                                (*target == theirs.id)
+                                    .then(|| direction_offset(direction))
+                                    .flatten()
+                                    .map(|step| ours.position.offset(step))
+                            })
+                        })
+                    });
+                match beside {
+                    Some(position) => {
+                        let mut room = (*theirs).clone();
+                        room.position = position;
+                        self.rooms.insert(room.id, room);
+                        progress = true;
+                        false
+                    }
+                    None => true,
+                }
+            });
+            if !progress || missing.is_empty() {
+                break;
+            }
+        }
+        // Not connected to anything here: keep their own layout, moved
+        // clear of this map.
+        if !missing.is_empty() {
+            let right = self.rooms.values().map(|r| r.position.x).max();
+            let left = missing.iter().map(|r| r.position.x).min().unwrap_or(0);
+            let shift = right.map_or(0, |right| right + 5 - left);
+            for theirs in missing {
+                let mut room = theirs.clone();
+                room.position.x += shift;
+                self.rooms.insert(room.id, room);
+            }
+        }
+        changed |= added > 0;
+
+        // Locations, name by name.
+        for (key, &when) in &other.deleted_locations {
+            let ours = self.deleted_locations.entry(key.clone()).or_insert(0);
+            if when > *ours {
+                *ours = when;
+                changed = true;
+            }
+        }
+        for theirs in &other.locations {
+            let key = location_key(&theirs.name);
+            let their_time = other.location_times.get(&key).copied().unwrap_or(0);
+            if self
+                .deleted_locations
+                .get(&key)
+                .is_some_and(|&gone| gone >= their_time)
+            {
+                // Deleted (or renamed away) after their copy was saved.
+                continue;
+            }
+            let our_time = self.location_times.get(&key).copied();
+            let index = self
+                .locations
+                .iter()
+                .position(|l| l.name.eq_ignore_ascii_case(theirs.name.trim()));
+            let newer = match (index, our_time) {
+                (None, _) => true,
+                (Some(_), Some(ours)) => their_time > ours,
+                (Some(_), None) => their_time > 0,
+            };
+            if !newer {
+                continue;
+            }
+            match index {
+                Some(i) if self.locations[i] != *theirs => self.locations[i] = theirs.clone(),
+                Some(_) => {}
+                None => self.locations.push(theirs.clone()),
+            }
+            self.location_times.insert(key, their_time);
+            changed = true;
+        }
+        // Drop routes deleted more recently than they were last saved.
+        let times = &self.location_times;
+        let deleted = &self.deleted_locations;
+        let before = self.locations.len();
+        self.locations.retain(|location| {
+            let key = location_key(&location.name);
+            let saved = times.get(&key).copied().unwrap_or(0);
+            deleted.get(&key).is_none_or(|&gone| gone < saved)
+        });
+        if self.locations.len() != before {
+            changed = true;
+        }
+        let kept: Vec<String> = self
+            .locations
+            .iter()
+            .map(|l| location_key(&l.name))
+            .collect();
+        self.location_times.retain(|key, _| kept.contains(key));
+
+        self.dirty |= changed;
+        added
     }
 
     /// True if a route other than `except` already uses `name`.
@@ -541,15 +733,21 @@ impl WorldMap {
     /// Writes the map, through a temporary file so a crash mid-write never
     /// leaves a half-written map behind.
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
+        self.write_to(path)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Writes the map to `path` without marking it saved (for an extra
+    /// copy, such as the one in a sync folder).
+    pub fn write_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         let temporary = path.with_extension("json.tmp");
         std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, path)?;
-        self.dirty = false;
-        Ok(())
+        std::fs::rename(&temporary, path)
     }
 }
 
@@ -1060,6 +1258,116 @@ mod tests {
         for no in ["north", "o north", "say open", "", "opened"] {
             assert!(!is_door_command(no), "{no}");
         }
+    }
+
+    #[test]
+    fn merging_another_machines_rooms_lines_them_up() {
+        // Desktop: started at 50, recalled to 1 (an island at x = 5), then
+        // walked north to 2.
+        let mut desktop = WorldMap::new();
+        let mut at = Cursor::default();
+        desktop.apply_room_info(&mut at, &haven(50, "Start", json!({})));
+        desktop.apply_room_info(&mut at, &haven(1, "Square", json!({"north": 2})));
+        desktop.apply_room_info(&mut at, &haven(2, "Road", json!({"south": 1})));
+        assert_eq!(desktop.room(1).unwrap().position.x, 5);
+
+        // Laptop: started at 1 (its origin), walked east through a door to
+        // 3, then on to 4; and has an unconnected room 90.
+        let mut laptop = WorldMap::new();
+        let mut at = Cursor::default();
+        laptop.apply_room_info(&mut at, &haven(1, "Square", json!({"north": 2})));
+        at.note_command("open east");
+        laptop.apply_room_info(&mut at, &haven(3, "Gate", json!({"west": 1, "east": 4})));
+        laptop.apply_room_info(&mut at, &haven(4, "Field", json!({"west": 3})));
+        laptop.apply_room_info(&mut at, &haven(90, "Far", json!({})));
+        laptop.set_note(1, "fountain");
+
+        let added = desktop.merge(&laptop);
+        assert_eq!(added, 3);
+        let square = desktop.room(1).unwrap().position;
+        // In the desktop's own layout, east of its Square, in a chain.
+        assert_eq!(desktop.room(3).unwrap().position, square.offset((1, 0, 0)));
+        assert_eq!(desktop.room(4).unwrap().position, square.offset((2, 0, 0)));
+        // The learned door and the exit came along; the note filled in.
+        assert_eq!(desktop.room(1).unwrap().exits.get("east"), Some(&3));
+        assert_eq!(desktop.room(1).unwrap().doors["east"], ["open east"]);
+        assert_eq!(desktop.room(1).unwrap().note, "fountain");
+        // The unconnected room went clear of everything else.
+        let far = desktop.room(90).unwrap().position.x;
+        assert!(
+            desktop
+                .rooms()
+                .filter(|r| r.id != 90)
+                .all(|r| r.position.x < far)
+        );
+        assert!(desktop.is_dirty());
+
+        // Merging again changes nothing.
+        let mut saved = desktop.clone();
+        saved.dirty = false;
+        assert_eq!(saved.merge(&laptop), 0);
+        assert!(!saved.is_dirty());
+    }
+
+    #[test]
+    fn merging_locations_keeps_the_newest_and_honours_deletes() {
+        let route = |name: &str, step: &str| Location {
+            name: name.into(),
+            from: None,
+            to: None,
+            commands: vec!["recall".into(), step.into()],
+            note: String::new(),
+        };
+        let mut desktop = WorldMap::new();
+        let mut laptop = WorldMap::new();
+        for map in [&mut desktop, &mut laptop] {
+            map.save_location(route("Lake", "south"));
+            map.save_location(route("Crypt", "down"));
+            map.save_location(route("Mill", "east"));
+        }
+        // Make the clocks explicit: everything saved at time 100.
+        for map in [&mut desktop, &mut laptop] {
+            for time in map.location_times.values_mut() {
+                *time = 100;
+            }
+        }
+        // Laptop edits Lake later; desktop deletes Crypt later; laptop
+        // renames Mill to Old Mill; desktop adds Pit.
+        laptop.save_location(route("Lake", "north"));
+        laptop.location_times.insert("lake".into(), 200);
+        desktop.remove_location("Crypt");
+        desktop.deleted_locations.insert("crypt".into(), 300);
+        let mut renamed = route("Old Mill", "east");
+        renamed.note = "renamed".into();
+        laptop.update_location("Mill", renamed);
+        laptop.location_times.insert("old mill".into(), 400);
+        laptop.deleted_locations.insert("mill".into(), 400);
+        desktop.save_location(route("Pit", "west"));
+
+        let mut merged = desktop.clone();
+        merged.merge(&laptop);
+        let names: Vec<&str> = merged.locations().iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Lake", "Pit", "Old Mill"]);
+        assert_eq!(merged.location("Lake").unwrap().commands[1], "north");
+
+        // The other way round gives the same set (Crypt stays deleted).
+        let mut other_way = laptop.clone();
+        other_way.merge(&desktop);
+        let mut names: Vec<&str> = other_way
+            .locations()
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Lake", "Old Mill", "Pit"]);
+        assert_eq!(other_way.location("Lake").unwrap().commands[1], "north");
+
+        // A route saved again after being deleted comes back.
+        let mut readded = merged.clone();
+        readded.save_location(route("Crypt", "down"));
+        let mut stale = desktop.clone();
+        stale.merge(&readded);
+        assert!(stale.location("Crypt").is_some());
     }
 
     #[test]

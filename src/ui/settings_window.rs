@@ -419,6 +419,29 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings, profile: Option<&str>) {
                      times, north three times; (open south) is sent as typed. Empty to disable.",
                 );
             ui.end_row();
+            let sync = &mut settings.sync;
+            ui.label("Map sync folder")
+                .on_hover_text("For maps shared between your computers");
+            ui.add(
+                egui::TextEdit::singleline(&mut sync.maps_folder)
+                    .hint_text("e.g. C:\\Users\\you\\Documents\\muddy-maps")
+                    .desired_width(320.0),
+            )
+            .on_hover_text(
+                "A clone of a private git repository (e.g. on GitHub) on this computer. \
+                 Maps are pulled when you connect and pushed when you disconnect, quit or \
+                 click Sync on the Map tab. Each computer writes only its own file, so syncs \
+                 never conflict. Maps are still saved locally too. Empty turns sync off.",
+            );
+            ui.end_row();
+            ui.label("This computer's name");
+            ui.add(
+                egui::TextEdit::singleline(&mut sync.machine)
+                    .hint_text(muddy::mapper::sync::machine_name(""))
+                    .desired_width(160.0),
+            )
+            .on_hover_text("Used in this computer's map file names. Empty uses the computer name.");
+            ui.end_row();
 
             let look = &mut settings.appearance;
             let layout = muddy::config::layout_in(

@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.13` (Phase 5 client features, mapper)
+**Current version:** `v0.5.14` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,33 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Map sync between computers, map legend (`v0.5.14`)
+
+- **Map sync** (`mapper::sync`) through a git repository cloned on each
+  computer (Settings > General > Map sync folder; optional computer name).
+  Each computer writes only its own file per server,
+  `<host>_<port>.<computer>.json`, so pulls and pushes never conflict.
+  Maps are still saved locally as before; sync is on top.
+- Pull in the background when a tab connects (other computers' files are
+  merged in as soon as they arrive); push when it disconnects, when the
+  tab closes or Muddy quits (waits up to 20 s), and on the Map tab's
+  **Sync** button (pull, merge, push, with messages).
+- `WorldMap::merge`: rooms from another computer are added next to rooms
+  both share (so two layouts line up), unconnected ones are moved clear;
+  exits and learned doors are combined; empty notes are filled.
+  Locations carry save times and deletes/renames leave a timestamped
+  mark, so the newest edit wins and deleted routes do not come back.
+- Git runs as the installed `git` with the machine's own sign-in, never
+  prompting (`GIT_TERMINAL_PROMPT=0`), without console windows on
+  Windows, one git command at a time.
+- **Legend** on the Map tab: a swatch for every terrain this map has (as
+  the server names it) and what the outline, triangles, dots and lines
+  mean.
+
+Validation: merge tests (layouts lining up, doors, notes, newest edit,
+deletes, renames), sync tests including a real two-clone round trip
+through a local bare repository; all tests pass; clippy and rustfmt clean.
 
 ### Speedwalks and imported directions (`v0.5.13`)
 

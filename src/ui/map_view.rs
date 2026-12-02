@@ -32,6 +32,8 @@ pub enum MapAction {
     Delete(String),
     /// Walk to the clicked room by the shortest known way.
     WalkTo(RoomId),
+    /// Pull other computers' maps, merge, then push this one.
+    SyncNow,
     /// Replace the route called `original` with an edited one.
     Edit {
         original: String,
@@ -90,6 +92,8 @@ pub struct MapView {
     editing: Option<RouteEdit>,
     /// The Import directions window, if open.
     importing: Option<ImportDraft>,
+    /// Show what the colors and marks mean.
+    show_legend: bool,
 }
 
 impl Default for MapView {
@@ -102,6 +106,7 @@ impl Default for MapView {
             route_name: String::new(),
             editing: None,
             importing: None,
+            show_legend: false,
         }
     }
 }
@@ -165,7 +170,27 @@ impl MapView {
                 ui.label(format!("Level {}", self.level));
             }
             ui.weak(format!("{} rooms", map.len()));
+            if ui
+                .selectable_label(self.show_legend, "Legend")
+                .on_hover_text("What the colors and marks mean")
+                .clicked()
+            {
+                self.show_legend = !self.show_legend;
+            }
+            if ui
+                .small_button("Sync")
+                .on_hover_text(
+                    "Pull your other computers' maps, then push this one \
+                     (set the sync folder in Settings > General)",
+                )
+                .clicked()
+            {
+                action = Some(MapAction::SyncNow);
+            }
         });
+        if self.show_legend {
+            legend(ui, map);
+        }
         if let Some(room) = current {
             ui.label(egui::RichText::new(&room.name).strong())
                 .on_hover_text(format!("Room {} in {}", room.id, room.area));
@@ -624,6 +649,82 @@ impl MapView {
 
 fn grid(position: Position) -> Vec2 {
     Vec2::new(position.x as f32, position.y as f32)
+}
+
+/// What the map's colors and marks mean: the terrains this map actually
+/// has (as the server names them), then the marks.
+fn legend(ui: &mut egui::Ui, map: &WorldMap) {
+    let mut terrains: Vec<&str> = map.rooms().map(|room| room.environment.as_str()).collect();
+    terrains.sort_unstable();
+    terrains.dedup();
+    let size = Vec2::splat(ui.text_style_height(&egui::TextStyle::Body) * 0.8);
+    let swatch = |ui: &mut egui::Ui, draw: &dyn Fn(&egui::Painter, Rect)| {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        draw(ui.painter(), rect);
+    };
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for terrain in &terrains {
+                let [r, g, b] = terrain_color(terrain);
+                swatch(ui, &|painter, rect| {
+                    painter.rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
+                });
+                ui.label(if terrain.is_empty() {
+                    "(no terrain sent)"
+                } else {
+                    terrain
+                });
+                ui.add_space(6.0);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            swatch(ui, &|painter, rect| {
+                painter.rect_stroke(
+                    rect.shrink(2.0),
+                    2.0,
+                    Stroke::new(2.0_f32, CURRENT),
+                    StrokeKind::Outside,
+                );
+            });
+            ui.label("you");
+            ui.add_space(6.0);
+            swatch(ui, &|painter, rect| {
+                let tip = rect.center_top();
+                painter.add(Shape::convex_polygon(
+                    vec![tip, rect.left_bottom(), rect.right_bottom()],
+                    Color32::WHITE,
+                    Stroke::NONE,
+                ));
+            });
+            ui.label("up/down exit");
+            ui.add_space(6.0);
+            swatch(ui, &|painter, rect| {
+                painter.circle_filled(rect.center(), rect.width() * 0.25, Color32::WHITE);
+            });
+            ui.label("other exit (in, portal)");
+            ui.add_space(6.0);
+            swatch(ui, &|painter, rect| {
+                painter.circle_filled(rect.center(), rect.width() * 0.3, NOTE);
+            });
+            ui.label("note");
+            ui.add_space(6.0);
+            swatch(ui, &|painter, rect| {
+                painter.line_segment(
+                    [rect.left_center(), rect.right_center()],
+                    Stroke::new(1.5_f32, EXIT),
+                );
+            });
+            ui.label("exit");
+            ui.add_space(6.0);
+            swatch(ui, &|painter, rect| {
+                painter.line_segment(
+                    [rect.left_center(), rect.center()],
+                    Stroke::new(1.0_f32, EXIT_UNKNOWN),
+                );
+            });
+            ui.label("not visited yet, or a bent path");
+        });
+    });
 }
 
 fn room_details(ui: &mut egui::Ui, room: &Room) {

@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::mpsc;
 
 use muddy::automation::{AliasSet, History, RateLimiter, TriggerSet, expand_input};
-use muddy::config::{Profile, Settings};
+use muddy::config::{Profile, Settings, SyncSettings};
 use muddy::logging::SessionLog;
+use muddy::mapper::sync as map_sync;
 use muddy::mapper::{Cursor, REPEAT_LIMIT, RouteRecorder, WorldMap, vary_repeats};
 
 use super::map_view::{MapAction, MapView};
@@ -151,6 +153,14 @@ pub struct Session {
     map_changed_at: Option<Instant>,
     /// A route being recorded for the Locations list.
     pub recorder: Option<RouteRecorder>,
+    /// Map sync for this tab's server, when a sync folder is set.
+    sync: Option<MapSync>,
+    /// Background git work that will report back.
+    sync_jobs: Vec<std_mpsc::Receiver<SyncDone>>,
+    /// Sync now: push once the running pull has been merged.
+    push_after_pull: bool,
+    /// Wakes the UI when background work finishes.
+    repaint: Option<egui::Context>,
     /// This tab's map pan/zoom/follow and route editor state.
     pub map_view: MapView,
     connection: Option<ConnectionHandle>,
@@ -190,6 +200,10 @@ impl Session {
             map_path: None,
             map_changed_at: None,
             recorder: None,
+            sync: None,
+            sync_jobs: Vec::new(),
+            push_after_pull: false,
+            repaint: None,
             map_view: MapView::default(),
             connection: None,
             events: None,
@@ -283,7 +297,8 @@ impl Session {
             None => format!("{host}:{port}"),
         };
         self.rebuild_automation(settings);
-        self.open_map(&host, port);
+        self.repaint = Some(ctx.clone());
+        self.open_map(&host, port, &settings.sync);
         let profile = self.profile(settings).cloned();
         let encoding = profile
             .as_ref()
@@ -339,14 +354,157 @@ impl Session {
         self.terminal.system("[Disconnected by user]");
         self.write_log("# disconnected by user");
         self.cursor.clear();
+        self.start_push(false);
+    }
+
+    /// Opens the map for `host:port` (see `open_local_map`), then, with a
+    /// sync folder set, merges in the other computers' maps on disk and
+    /// starts pulling newer ones in the background.
+    fn open_map(&mut self, host: &str, port: u16, sync: &SyncSettings) {
+        self.open_local_map(host, port);
+        let folder = sync.maps_folder.trim();
+        if folder.is_empty() {
+            self.sync = None;
+            return;
+        }
+        let dir = PathBuf::from(folder);
+        let machine = map_sync::machine_name(&sync.machine);
+        let own = map_sync::own_file(&dir, host, port, &machine);
+        self.sync = Some(MapSync {
+            dir,
+            own,
+            host: host.to_string(),
+            port,
+            label: format!("Map: {host}:{port} from {machine}"),
+            machine,
+        });
+        self.merge_synced(false);
+        self.start_pull(false);
+    }
+
+    /// Merges every computer's map file for this server into the map.
+    fn merge_synced(&mut self, announce: bool) {
+        let Some(sync) = &self.sync else {
+            return;
+        };
+        let files = map_sync::server_files(&sync.dir, &sync.host, sync.port, &sync.machine);
+        let (added, problems) = map_sync::merge_files(&mut self.map.borrow_mut(), &files);
+        for problem in problems {
+            self.terminal.system(&format!(
+                "[Map sync: skipped a file it could not read: {problem}]"
+            ));
+        }
+        if added > 0 {
+            self.terminal.system(&format!(
+                "[Map sync: {added} rooms from your other computers]"
+            ));
+        } else if announce {
+            self.terminal.system("[Map sync: up to date]");
+        }
+        self.map_touched();
+    }
+
+    /// Pulls the sync repository in the background.
+    fn start_pull(&mut self, announce: bool) {
+        let Some(sync) = &self.sync else {
+            return;
+        };
+        let dir = sync.dir.clone();
+        let (tx, rx) = std_mpsc::channel();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = map_sync::pull(&dir);
+            let _ = tx.send(SyncDone::Pulled { result, announce });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        self.sync_jobs.push(rx);
+    }
+
+    /// Saves, writes this computer's map file into the sync folder, and
+    /// commits and pushes it in the background.
+    fn start_push(&mut self, announce: bool) {
         self.save_map();
+        let Some(sync) = &self.sync else {
+            return;
+        };
+        if let Err(error) = self.map.borrow().write_to(&sync.own) {
+            let message = format!(
+                "[Map sync: could not write {}: {error}]",
+                sync.own.display()
+            );
+            self.terminal.system(&message);
+            return;
+        }
+        let (dir, own, label) = (sync.dir.clone(), sync.own.clone(), sync.label.clone());
+        let (tx, rx) = std_mpsc::channel();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = map_sync::push(&dir, &own, &label);
+            let _ = tx.send(SyncDone::Pushed { result, announce });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        self.sync_jobs.push(rx);
+    }
+
+    /// Handles finished background git work.
+    fn poll_sync(&mut self) {
+        let mut finished = Vec::new();
+        self.sync_jobs.retain(|job| match job.try_recv() {
+            Ok(done) => {
+                finished.push(done);
+                false
+            }
+            Err(std_mpsc::TryRecvError::Empty) => true,
+            Err(std_mpsc::TryRecvError::Disconnected) => false,
+        });
+        for done in finished {
+            match done {
+                SyncDone::Pulled {
+                    result: Ok(()),
+                    announce,
+                } => {
+                    self.merge_synced(announce);
+                    if std::mem::take(&mut self.push_after_pull) {
+                        self.start_push(announce);
+                    }
+                }
+                SyncDone::Pulled {
+                    result: Err(error), ..
+                } => {
+                    self.push_after_pull = false;
+                    self.terminal
+                        .system(&format!("[Map sync: could not pull: {error}]"));
+                }
+                SyncDone::Pushed {
+                    result: Ok(committed),
+                    announce,
+                } => {
+                    if announce {
+                        self.terminal.system(if committed {
+                            "[Map sync: pushed]"
+                        } else {
+                            "[Map sync: nothing new to push]"
+                        });
+                    }
+                }
+                SyncDone::Pushed {
+                    result: Err(error), ..
+                } => self
+                    .terminal
+                    .system(&format!("[Map sync: could not push: {error}]")),
+            }
+        }
     }
 
     /// Opens the map for `host:port`, saving the previous server's map
     /// first if the tab is switching servers. A tab already on that server
     /// (an alt) shares its map, so both add to one map and neither
     /// overwrites the other's rooms when saving.
-    fn open_map(&mut self, host: &str, port: u16) {
+    fn open_local_map(&mut self, host: &str, port: u16) {
         self.cursor.clear();
         let Some(dir) = muddy::config::maps_dir() else {
             self.save_map();
@@ -665,6 +823,18 @@ impl Session {
                 }
                 self.focus_command = true;
             }
+            MapAction::SyncNow => {
+                if self.sync.is_none() {
+                    self.terminal.system(
+                        "[Map sync is off: set Map sync folder in Settings > General, then reconnect]",
+                    );
+                } else {
+                    self.terminal.system("[Map sync: pulling...]");
+                    self.push_after_pull = true;
+                    self.start_pull(true);
+                }
+                self.focus_command = true;
+            }
             MapAction::Import {
                 locations,
                 keep_existing,
@@ -740,7 +910,7 @@ impl Session {
                     self.connection = None;
                     self.events = None;
                     self.cursor.clear();
-                    self.save_map();
+                    self.start_push(false);
                 }
                 NetworkEvent::Data(bytes) => self.terminal.feed(&bytes),
                 NetworkEvent::Prompt => self.terminal.prompt(),
@@ -761,6 +931,7 @@ impl Session {
         {
             self.save_map();
         }
+        self.poll_sync();
         any
     }
 
@@ -910,9 +1081,51 @@ fn remember_open_map(path: &Path, map: &SharedMap) {
 }
 
 /// Closing a tab or quitting saves the map.
+/// Where this tab's server's maps are shared, for map sync.
+struct MapSync {
+    /// The local clone of the sync repository.
+    dir: PathBuf,
+    /// This computer's map file for the server, inside `dir`.
+    own: PathBuf,
+    host: String,
+    port: u16,
+    machine: String,
+    /// Commit message for this computer's map.
+    label: String,
+}
+
+/// A finished piece of background git work.
+enum SyncDone {
+    Pulled {
+        result: Result<(), String>,
+        announce: bool,
+    },
+    Pushed {
+        result: Result<bool, String>,
+        announce: bool,
+    },
+}
+
+/// How long closing a tab or quitting waits for the last map push.
+const CLOSE_PUSH_WAIT: Duration = Duration::from_secs(20);
+
+/// Closing a tab or quitting saves the map, and with sync on pushes it,
+/// waiting a little so the push is not cut off.
 impl Drop for Session {
     fn drop(&mut self) {
         self.save_map();
+        let Some(sync) = &self.sync else {
+            return;
+        };
+        if self.map.borrow().write_to(&sync.own).is_err() {
+            return;
+        }
+        let (dir, own, label) = (sync.dir.clone(), sync.own.clone(), sync.label.clone());
+        let (tx, rx) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(map_sync::push(&dir, &own, &label));
+        });
+        let _ = rx.recv_timeout(CLOSE_PUSH_WAIT);
     }
 }
 

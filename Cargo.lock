@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "muddy"
-version = "0.5.13"
+version = "0.5.14"
 dependencies = [
  "eframe",
  "miniz_oxide 0.8.9",

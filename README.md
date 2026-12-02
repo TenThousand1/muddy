@@ -49,6 +49,11 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   directions help page (`(5-15) Haven Lake - 2s6e3n`) as locations
 - Speedwalks: type `.2s6e3n` to walk south twice, east six times, north
   three times (`(open south)` sends a command on the way)
+- Map sync between your computers through a git repository (e.g. a
+  private GitHub repo): set Settings > General > Map sync folder to its
+  clone on each computer; maps pull on connect and push on disconnect,
+  quit or the Map tab's Sync button, without conflicts. A map legend shows
+  what each terrain color and mark means
 - Side tabs, pop-out windows and status bars are saved per profile, so
   another MUD starts clean
 - Scrollback search (Ctrl+F) and per-session log files

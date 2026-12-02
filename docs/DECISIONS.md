@@ -440,6 +440,30 @@ yet.
 
 ---
 
+## D25. Map sync: git as transport, one file per computer
+
+**Date:** 2026-12-02
+
+**Decision:** Maps sync through a git repository the user clones on each
+computer, by running the installed `git`. Each computer writes only
+`<host>_<port>.<computer>.json`; Muddy merges every computer's file in
+memory (`WorldMap::merge`). Local saving is unchanged; sync is added on
+top. Location edits and deletes are timestamped for the merge.
+
+**Why:** Two computers editing one JSON file would leave git with merges
+it cannot do; separate files make every pull and push conflict-free, and
+the merge rules (rooms union, newest location edit, deletes win when
+newer) live in tested Rust. The installed git already has the user's
+GitHub sign-in, so Muddy stores no credentials. Keeping the local save
+means playing never waits on, or breaks with, the network.
+
+**Cost:** Needs git installed and signed in on each computer. Rooms are
+never deleted across computers. Clock differences between computers
+decide which location edit is newer. Each computer's file holds the whole
+merged map, so the repository grows with the number of computers.
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.

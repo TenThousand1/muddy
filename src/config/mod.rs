@@ -231,6 +231,19 @@ pub enum PanelAlign {
     End,
 }
 
+/// Map sync between machines (see `mapper::sync`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    /// A local clone of a git repository (e.g. a private GitHub repo) to
+    /// share maps through; empty turns sync off. Maps are still saved
+    /// locally too.
+    pub maps_folder: String,
+    /// This machine's name in the map file names; empty uses the computer
+    /// name.
+    pub machine: String,
+}
+
 /// How typed input is handled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -269,6 +282,8 @@ pub struct Settings {
     /// Layout for sessions without a profile (quick connect). Each profile
     /// has its own.
     pub quick_connect_layout: GameLayout,
+    /// Sharing maps between machines through a git repository.
+    pub sync: SyncSettings,
 }
 
 impl Default for Settings {
@@ -281,6 +296,7 @@ impl Default for Settings {
             aliases: Vec::new(),
             triggers: Vec::new(),
             quick_connect_layout: GameLayout::default(),
+            sync: SyncSettings::default(),
         }
     }
 }
