@@ -32,6 +32,8 @@ pub struct Trigger {
     pub gag: bool,
     /// Copy the line to this capture panel (empty = none).
     pub capture: String,
+    /// Label put in front of captured lines, e.g. `OOC` shows `[OOC] ...`.
+    pub capture_tag: String,
 }
 
 impl Default for Trigger {
@@ -46,6 +48,7 @@ impl Default for Trigger {
             highlight_bg: String::new(),
             gag: false,
             capture: String::new(),
+            capture_tag: String::new(),
         }
     }
 }
@@ -67,8 +70,8 @@ pub struct TriggerOutcome {
     pub commands: Vec<String>,
     pub highlights: Vec<Highlight>,
     pub gag: bool,
-    /// Capture panel names.
-    pub captures: Vec<String>,
+    /// (capture panel, tag) pairs, one per panel.
+    pub captures: Vec<(String, String)>,
 }
 
 impl TriggerOutcome {
@@ -84,6 +87,7 @@ struct Compiled {
     bg: Option<[u8; 3]>,
     gag: bool,
     capture: String,
+    capture_tag: String,
 }
 
 /// Compiled, enabled triggers.
@@ -147,6 +151,7 @@ impl TriggerSet {
                 bg,
                 gag: trigger.gag,
                 capture: trigger.capture.trim().to_string(),
+                capture_tag: trigger.capture_tag.trim().to_string(),
             });
         }
         set
@@ -191,8 +196,16 @@ impl TriggerSet {
                 }
             }
             outcome.gag |= trigger.gag;
-            if !trigger.capture.is_empty() && !outcome.captures.contains(&trigger.capture) {
-                outcome.captures.push(trigger.capture.clone());
+            // First matching trigger per panel wins (and sets the tag).
+            if !trigger.capture.is_empty()
+                && !outcome
+                    .captures
+                    .iter()
+                    .any(|(panel, _)| *panel == trigger.capture)
+            {
+                outcome
+                    .captures
+                    .push((trigger.capture.clone(), trigger.capture_tag.clone()));
             }
         }
         outcome
@@ -324,6 +337,7 @@ mod tests {
         let s = set(&[
             Trigger {
                 capture: "Chat".into(),
+                capture_tag: "SAY".into(),
                 ..trigger("says")
             },
             Trigger {
@@ -331,7 +345,11 @@ mod tests {
                 ..trigger("Bob")
             },
         ]);
-        assert_eq!(s.run("Bob says hi").captures, ["Chat"]);
+        // One copy per panel; the first matching trigger sets the tag.
+        assert_eq!(
+            s.run("Bob says hi").captures,
+            [("Chat".to_string(), "SAY".to_string())]
+        );
     }
 
     #[test]

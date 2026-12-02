@@ -13,6 +13,34 @@ report for the starter project (`v0.1.0`). The project specification lives in
 
 ## Progress since baseline
 
+### Word menu, chat capture, pop-out windows (`v0.5.10`)
+
+- **Right-click a word** in the output (or a capture panel): `help <word>`
+  into the command line, send it now, copy it, find it in scrollback, or
+  **Capture lines like this...**. MXP link menus still take priority.
+  Words keep inner `-`, `'`, `_`; surrounding punctuation is dropped;
+  wrapped lines are handled.
+- **Capture lines like this** guesses a pattern and tag from the line:
+  `Gilean OOCs '...'` gives `^\S+ OOCs?\b` / `OOC` (also matches
+  `You OOC '...'`); `Bob tells you` gives `tells?` / `TELL`; bracketed
+  `[Gossip] ...` gives `^\[Gossip\]`. Live match check; adds a regex
+  capture trigger to this profile or to every MUD.
+- Triggers have a **capture tag**: captured lines read `[OOC] ...`.
+- **Pop out**: any capture panel can open as its own OS window (egui
+  viewport) from the tab row or View > Capture windows. Position, size and
+  always-on-top are saved in `appearance.capture_windows` and kept after
+  docking back, so it reopens where it was. Minimized positions are never
+  saved. The title counts unread lines while unfocused.
+- Fix: left/right side, bottom corner lost the tab row when a capture
+  panel or the details tree filled the height; the body now gets the
+  height minus the measured tab row.
+
+Validation: 225 tests pass (word picking, pattern guessing against real
+HavenMUD lines, tag capture, docking keeps place, title counts, settings
+round-trip); clippy clean. Released after a click-around in the GUI by
+the user; window placement across monitors with different scaling is the
+least-tested part.
+
 ### Panel corners, hidden bars, Save button, command line options (`v0.5.9`)
 
 - **Panel position** now picks any of 8 corners: left/right side at the top

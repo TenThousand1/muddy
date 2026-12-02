@@ -34,6 +34,12 @@ pub enum LinkAction {
     Prompt(String),
     /// Open this web address.
     OpenUrl(String),
+    /// Put this text on the clipboard.
+    Copy(String),
+    /// Open the Find bar searching for this text.
+    Find(String),
+    /// Offer to capture lines like this one (a channel line) to a panel.
+    CaptureLike(String),
 }
 
 /// Result of drawing the terminal for one frame.
@@ -155,16 +161,23 @@ impl TerminalView {
                                             .wrap_mode(egui::TextWrapMode::Extend)
                                             .selectable(true),
                                     );
+                                    let mut menu = None;
                                     if !links.is_empty() {
-                                        let (clicked, menu) = link_interaction(
+                                        let (clicked, link_menu) = link_interaction(
                                             ui, &response, &galley, &links, line, menu_open,
                                         );
                                         if clicked.is_some() {
                                             action = clicked;
                                         }
-                                        if menu.is_some() {
-                                            new_menu = menu;
-                                        }
+                                        menu = link_menu;
+                                    }
+                                    // Not on a link: right-click offers the
+                                    // word under the pointer.
+                                    if menu.is_none() && response.secondary_clicked() {
+                                        menu = word_menu(&response, &galley, line, part * columns);
+                                    }
+                                    if menu.is_some() {
+                                        new_menu = menu;
                                     }
                                 }
                                 row += 1;
@@ -311,6 +324,83 @@ fn link_interaction(
     (None, None)
 }
 
+/// The right-click menu for the word under the pointer in one row.
+/// `row_start` is the row's first character within `line` (rows wrap).
+fn word_menu(
+    response: &egui::Response,
+    galley: &Arc<egui::Galley>,
+    line: &Line,
+    row_start: usize,
+) -> Option<LinkMenu> {
+    let pointer = response.interact_pointer_pos().or(response.hover_pos())?;
+    let offset = pointer - response.rect.min;
+    if offset.x > galley.size().x {
+        return None;
+    }
+    let index = row_start + galley.cursor_from_pos(offset).index;
+    let text = line.text();
+    let word = word_at(&text, index)?;
+    let mut items = word_actions(&word);
+    items.push((
+        "Capture lines like this...".into(),
+        LinkAction::CaptureLike(text),
+    ));
+    Some(LinkMenu {
+        position: pointer,
+        items,
+    })
+}
+
+/// What the word menu offers.
+fn word_actions(word: &str) -> Vec<(String, LinkAction)> {
+    vec![
+        (
+            format!("help {word}"),
+            LinkAction::Prompt(format!("help {word}")),
+        ),
+        (
+            format!("Send \"help {word}\" now"),
+            LinkAction::Send(format!("help {word}")),
+        ),
+        (
+            format!("Copy \"{word}\""),
+            LinkAction::Copy(word.to_string()),
+        ),
+        (
+            format!("Find \"{word}\" in scrollback"),
+            LinkAction::Find(word.to_string()),
+        ),
+    ]
+}
+
+/// Characters that make up a word worth looking up: letters, digits and
+/// the joiners MUD keywords use (`ghoul-age`, `don't`, `cast_spell`).
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '\'')
+}
+
+/// The word containing character `index` of `text`. A click lands on the
+/// boundary nearest the pointer, so a click on a word's last letter can
+/// report the position just after it; the character before is tried too.
+fn word_at(text: &str, index: usize) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let hit = [index, index.wrapping_sub(1)]
+        .into_iter()
+        .find(|&i| chars.get(i).is_some_and(|&c| c.is_alphanumeric()))?;
+    let mut start = hit;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = hit;
+    while end < chars.len() && is_word_char(chars[end]) {
+        end += 1;
+    }
+    // Joiners only count inside a word: trim them off the ends.
+    let word: String = chars[start..end].iter().collect();
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    (!word.is_empty()).then(|| word.to_string())
+}
+
 /// A copy of `line` with search matches highlighted, if it has any.
 fn mark_matches(line: &Line, number: u64, highlights: &Highlights<'_>) -> Option<Line> {
     let matches = highlights.matches;
@@ -380,6 +470,48 @@ fn cells(pixels: f32, cell: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_at_finds_the_clicked_word() {
+        let text = "can use regenerate or bloodbuff, the";
+        // Anywhere inside "regenerate" (chars 8..18).
+        for index in 8..18 {
+            assert_eq!(word_at(text, index).as_deref(), Some("regenerate"));
+        }
+        // Just past the last letter (nearest-boundary click) still counts.
+        assert_eq!(word_at(text, 18).as_deref(), Some("regenerate"));
+        // Trailing punctuation is not part of the word.
+        assert_eq!(word_at(text, 25).as_deref(), Some("bloodbuff"));
+    }
+
+    #[test]
+    fn word_at_keeps_joiners_inside_words_only() {
+        assert_eq!(
+            word_at("see ghoul-age now", 6).as_deref(),
+            Some("ghoul-age")
+        );
+        assert_eq!(word_at("you don't", 5).as_deref(), Some("don't"));
+        assert_eq!(word_at("'quoted'", 3).as_deref(), Some("quoted"));
+        assert_eq!(word_at("cast_spell", 0).as_deref(), Some("cast_spell"));
+    }
+
+    #[test]
+    fn word_at_ignores_blanks_and_punctuation() {
+        assert_eq!(word_at("a  b", 2), None);
+        assert_eq!(word_at("--- ***", 5), None);
+        assert_eq!(word_at("", 0), None);
+        assert_eq!(word_at("abc", 99), None);
+    }
+
+    #[test]
+    fn word_menu_offers_help_first() {
+        let items = word_actions("ghoul");
+        assert_eq!(
+            items[0],
+            ("help ghoul".into(), LinkAction::Prompt("help ghoul".into()))
+        );
+        assert!(items.contains(&("Copy \"ghoul\"".into(), LinkAction::Copy("ghoul".into()))));
+    }
 
     #[test]
     fn send_link_actions_substitute_text_and_label_with_hints() {

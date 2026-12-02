@@ -29,7 +29,13 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
 - Several sessions at once in tabs; connection profiles; settings saved
   automatically
 - Aliases (word and regex), triggers (send, highlight, gag, capture to a
-  panel), `;` command separator, command history (Up/Down)
+  panel with a `[TAG]`), `;` command separator, command history (Up/Down)
+- Right-click any word in the output: `help <word>`, copy, find, or
+  "Capture lines like this..." to collect a chat channel without writing
+  the pattern yourself
+- Capture panels (e.g. Chat) can pop out into their own window, for a
+  second monitor; they remember their place, can stay on top, and count
+  unread lines
 - Scrollback search (Ctrl+F) and per-session log files
 - Command input with Enter-to-send; typing always goes to the command line
 - Unit, fragmentation, pipeline and mock-server integration tests

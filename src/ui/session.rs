@@ -13,7 +13,7 @@ use muddy::config::{Profile, Settings};
 use muddy::logging::SessionLog;
 use muddy::network::{self, ConnectionHandle, NetworkEvent};
 use muddy::telnet::{SessionEvent, TelnetConfig};
-use muddy::terminal::{Color, Encoding, SearchMatch, Terminal};
+use muddy::terminal::{Color, Encoding, Line, SearchMatch, Span, Terminal};
 
 use super::status_panel::MudData;
 
@@ -21,6 +21,24 @@ use super::status_panel::MudData;
 const PANEL_LINES: usize = 2000;
 /// Capture panel that receives GMCP `Comm.Channel.Text`.
 pub const CHANNELS_PANEL: &str = "Channels";
+
+/// A copy of a captured line with `[TAG] ` in front, in the dim cyan the
+/// client uses for its own notes, so the channel shows at a glance.
+fn tagged(line: &Line, tag: &str) -> Line {
+    let mut copy = line.clone();
+    copy.hidden = false;
+    if !tag.is_empty() {
+        copy.spans.insert(
+            0,
+            Span {
+                text: format!("[{tag}] "),
+                style: muddy::terminal::system_style(),
+                link: None,
+            },
+        );
+    }
+    copy
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -461,11 +479,11 @@ impl Session {
                 }
                 let copy = line.clone();
                 line.hidden = outcome.gag;
-                for panel in &outcome.captures {
+                for (panel, tag) in &outcome.captures {
                     self.panels
                         .entry(panel.clone())
                         .or_insert_with(|| Terminal::new(PANEL_LINES))
-                        .append_line(copy.clone());
+                        .append_line(tagged(&copy, tag));
                 }
             }
             for command in outcome.commands {

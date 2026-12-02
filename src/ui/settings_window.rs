@@ -362,6 +362,15 @@ impl SettingsWindow {
                                                 .desired_width(100.0)
                                                 .hint_text("e.g. Chat"),
                                         );
+                                        ui.label("Tag");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut trigger.capture_tag)
+                                                .desired_width(60.0)
+                                                .hint_text("e.g. OOC"),
+                                        )
+                                        .on_hover_text(
+                                            "Shown as [OOC] in front of each captured line",
+                                        );
                                     });
                                     ui.end_row();
                                 });

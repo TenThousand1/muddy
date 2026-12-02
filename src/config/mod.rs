@@ -54,6 +54,52 @@ pub struct Appearance {
     /// (e.g. `HP`, `MANA`) as `[r, g, b]`. Bars not listed use defaults.
     /// Kept last: TOML tables must follow plain values.
     pub gauge_colors: BTreeMap<String, [u8; 3]>,
+    /// Capture panels that have had their own window, by panel name. Kept
+    /// after docking back so a window reopens where it was.
+    pub capture_windows: BTreeMap<String, PopoutWindow>,
+}
+
+impl Appearance {
+    /// Whether this capture panel is currently in its own window.
+    pub fn is_popped_out(&self, panel: &str) -> bool {
+        self.capture_windows.get(panel).is_some_and(|w| w.open)
+    }
+
+    /// Opens or docks a capture panel's window, keeping its saved place.
+    pub fn set_popped_out(&mut self, panel: &str, open: bool) {
+        if open {
+            self.capture_windows
+                .entry(panel.to_string())
+                .or_default()
+                .open = true;
+        } else if let Some(window) = self.capture_windows.get_mut(panel) {
+            window.open = false;
+        }
+    }
+}
+
+/// A capture panel's own window: whether it is open, and where it sits so
+/// it reopens there (e.g. on a second monitor).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PopoutWindow {
+    pub open: bool,
+    /// Top-left corner on the desktop, in points; `None` lets the OS pick.
+    pub position: Option<[f32; 2]>,
+    /// Inside size, in points.
+    pub size: [f32; 2],
+    pub always_on_top: bool,
+}
+
+impl Default for PopoutWindow {
+    fn default() -> Self {
+        Self {
+            open: false,
+            position: None,
+            size: [480.0, 360.0],
+            always_on_top: false,
+        }
+    }
 }
 
 impl Default for Appearance {
@@ -72,6 +118,7 @@ impl Default for Appearance {
             scrollback_lines: crate::terminal::DEFAULT_SCROLLBACK,
             hidden_gauges: BTreeSet::new(),
             gauge_colors: BTreeMap::new(),
+            capture_windows: BTreeMap::new(),
         }
     }
 }
@@ -314,6 +361,19 @@ mod tests {
             .appearance
             .hidden_gauges
             .insert("QUINTESSENCE".into());
+        settings.appearance.capture_windows.insert(
+            "Chat".into(),
+            PopoutWindow {
+                open: true,
+                position: Some([2100.0, 40.0]),
+                size: [500.0, 700.0],
+                always_on_top: true,
+            },
+        );
+        settings
+            .appearance
+            .capture_windows
+            .insert("Tells".into(), PopoutWindow::default());
         settings
             .appearance
             .gauge_colors
@@ -362,6 +422,23 @@ mod tests {
         assert_eq!(loaded.settings.profiles[0].port, 23);
         assert_eq!(loaded.settings.input, InputSettings::default());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn docking_a_window_keeps_its_place() {
+        let mut look = Appearance::default();
+        assert!(!look.is_popped_out("Chat"));
+        look.set_popped_out("Chat", true);
+        assert!(look.is_popped_out("Chat"));
+        look.capture_windows.get_mut("Chat").unwrap().position = Some([2100.0, 40.0]);
+        look.set_popped_out("Chat", false);
+        assert!(!look.is_popped_out("Chat"));
+        // Popping out again reopens where it was (e.g. the second monitor).
+        look.set_popped_out("Chat", true);
+        assert_eq!(look.capture_windows["Chat"].position, Some([2100.0, 40.0]));
+        // Docking something never popped out does nothing.
+        look.set_popped_out("Tells", false);
+        assert!(!look.capture_windows.contains_key("Tells"));
     }
 
     #[test]

@@ -1,9 +1,15 @@
+mod capture_dialog;
+mod popout;
 mod session;
 mod settings_window;
 mod status_panel;
 mod terminal_view;
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+
+use capture_dialog::CaptureDialog;
+use popout::Popouts;
 
 use eframe::egui;
 
@@ -31,6 +37,8 @@ pub struct MuddyApp {
     view: TerminalView,
     panel_view: TerminalView,
     settings_window: SettingsWindow,
+    capture_dialog: CaptureDialog,
+    popouts: Popouts,
     /// Output area size in characters, as last measured.
     window_size: (u16, u16),
     /// A message for the user (e.g. a settings problem).
@@ -56,6 +64,8 @@ impl MuddyApp {
             view: TerminalView::default(),
             panel_view: TerminalView::default(),
             settings_window: SettingsWindow::default(),
+            capture_dialog: CaptureDialog::default(),
+            popouts: Popouts::default(),
             window_size: (80, 24),
             notice: loaded.warning,
         };
@@ -190,6 +200,17 @@ impl MuddyApp {
                         .system(&format!("[Not opening non-web link: {url}]"));
                 }
             }
+            LinkAction::Copy(text) => self.ctx.copy_text(text),
+            LinkAction::CaptureLike(line) => {
+                let has_profile = self.sessions[self.active].profile.is_some();
+                self.capture_dialog.open(&line, has_profile);
+            }
+            LinkAction::Find(text) => {
+                let search = &mut self.session().search;
+                search.query = text;
+                search.open = true;
+                search.focus = true;
+            }
         }
     }
 
@@ -284,6 +305,23 @@ impl MuddyApp {
                             look.hidden_gauges.clear();
                         }
                     });
+                });
+            });
+            // Capture panels this session has, plus any already popped out.
+            let mut names: BTreeSet<String> =
+                self.sessions[self.active].panels.keys().cloned().collect();
+            names.extend(look.capture_windows.keys().cloned());
+            ui.add_enabled_ui(!names.is_empty(), |ui| {
+                ui.menu_button("Capture windows", |ui| {
+                    for name in &names {
+                        let mut out = look.is_popped_out(name);
+                        if ui
+                            .checkbox(&mut out, format!("{name} in its own window"))
+                            .changed()
+                        {
+                            look.set_popped_out(name, out);
+                        }
+                    }
                 });
             });
             ui.separator();
@@ -589,8 +627,18 @@ impl MuddyApp {
 
     fn side_panel(&mut self, ctx: &egui::Context) -> Option<LinkAction> {
         let session = &mut self.sessions[self.active];
+        // Popped-out panels live in their own windows, not here.
+        let popped_names: BTreeSet<String> = self
+            .settings
+            .appearance
+            .capture_windows
+            .iter()
+            .filter(|(_, w)| w.open)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let docked = |name: &String| !popped_names.contains(name);
         if !self.settings.appearance.show_side_panel
-            || (session.data.is_empty() && session.panels.is_empty())
+            || (session.data.is_empty() && !session.panels.keys().any(docked))
         {
             return None;
         }
@@ -612,20 +660,36 @@ impl MuddyApp {
             colors: &mut look.gauge_colors,
             hidden: &mut look.hidden_gauges,
         };
+        let popped = &mut look.capture_windows;
         let panel_view = &mut self.panel_view;
         let contents = |ui: &mut egui::Ui| {
-            let tabs = |ui: &mut egui::Ui, session: &mut Session| {
+            let mut tabs = |ui: &mut egui::Ui, session: &mut Session| {
                 ui.horizontal_wrapped(|ui| {
                     if !session.data.is_empty() {
                         ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
                     }
-                    for name in session.panels.keys() {
+                    for name in session.panels.keys().filter(|name| docked(name)) {
                         ui.selectable_value(&mut session.side_tab, name.clone(), name);
+                    }
+                    let on_capture =
+                        session.panels.contains_key(&session.side_tab) && docked(&session.side_tab);
+                    if on_capture
+                        && ui
+                            .small_button("Pop out")
+                            .on_hover_text("Open this panel in its own window")
+                            .clicked()
+                    {
+                        popped.entry(session.side_tab.clone()).or_default().open = true;
+                        session.side_tab = "Status".into();
                     }
                 });
             };
             let mut body = |ui: &mut egui::Ui, session: &mut Session| {
-                if let Some(panel) = session.panels.get(&session.side_tab) {
+                if let Some(panel) = session
+                    .panels
+                    .get(&session.side_tab)
+                    .filter(|_| docked(&session.side_tab))
+                {
                     action = panel_view.show(ui, panel, &Highlights::default()).action;
                 } else {
                     session.data.show(ui, &mut prefs, layout);
@@ -633,11 +697,34 @@ impl MuddyApp {
             };
             if layout.bottom_up {
                 // Added in reverse: the body lands at the bottom, the tabs
-                // above it, so it still reads tabs-then-body.
+                // above it, so it still reads tabs-then-body. The body goes
+                // first, so it must not take the whole height (a capture
+                // panel or the details tree would): it gets what is left
+                // after room for the tab row, measured last frame since the
+                // tabs can wrap onto several rows.
+                let tabs_id = ui.id().with("side_tabs_height");
+                let tabs_height = ui
+                    .data(|d| d.get_temp::<f32>(tabs_id))
+                    .unwrap_or(ui.spacing().interact_size.y);
+                // Separator (6) plus the gaps around it and the tabs.
+                let reserve = tabs_height + 6.0 + 3.0 * ui.spacing().item_spacing.y;
+                let body_height = (ui.available_height() - reserve).max(0.0);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    body(ui, session);
+                    let width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, body_height),
+                        egui::Layout::bottom_up(egui::Align::Min),
+                        |ui| {
+                            ui.set_max_height(body_height);
+                            body(ui, session);
+                        },
+                    );
                     ui.separator();
-                    tabs(ui, session);
+                    let tabs_rect = ui.scope(|ui| tabs(ui, session)).response.rect;
+                    if (tabs_rect.height() - tabs_height).abs() > 0.5 {
+                        ui.data_mut(|d| d.insert_temp(tabs_id, tabs_rect.height()));
+                        ui.ctx().request_repaint();
+                    }
                 });
             } else if at_end {
                 // Top/bottom edge, right corner: park a block on the right.
@@ -818,6 +905,20 @@ impl eframe::App for MuddyApp {
         if let Some(action) = output.action.or(panel_action) {
             self.link_action(action);
         }
+
+        // Capture panels popped out into their own windows.
+        let popout_action = self.popouts.show(
+            ctx,
+            &mut self.settings.appearance.capture_windows,
+            &self.sessions[self.active].panels,
+            &self.panel_view,
+        );
+        if let Some(action) = popout_action {
+            self.link_action(action);
+        }
+        let profile = self.sessions[self.active].profile.clone();
+        self.capture_dialog
+            .show(ctx, &mut self.settings, profile.as_deref());
 
         let save_now = self.settings_window.show(ctx, &mut self.settings);
         self.sync_settings();
