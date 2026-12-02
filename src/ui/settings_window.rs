@@ -1,6 +1,8 @@
 //! The Settings window: profiles, aliases, triggers, input and display.
 //! Edits `Settings` in place; the app saves and applies changes.
 
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 
 use muddy::automation::{Alias, AliasSet, Trigger, TriggerSet};
@@ -27,7 +29,12 @@ pub struct SettingsWindow {
     tab: Tab,
     scope: Scope,
     selected_profile: usize,
+    /// When the Save button last saved, and whether it worked.
+    last_save: Option<(Instant, bool)>,
 }
+
+/// How long "Saved" shows after clicking Save.
+const SAVED_NOTE: Duration = Duration::from_secs(2);
 
 impl Default for SettingsWindow {
     fn default() -> Self {
@@ -36,6 +43,7 @@ impl Default for SettingsWindow {
             tab: Tab::Profiles,
             scope: Scope::Global,
             selected_profile: 0,
+            last_save: None,
         }
     }
 }
@@ -49,14 +57,46 @@ impl SettingsWindow {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) {
+    /// The app reports how a Save-button save went.
+    pub fn saved(&mut self, ok: bool) {
+        self.last_save = Some((Instant::now(), ok));
+    }
+
+    /// Returns true when the Save button was clicked this frame.
+    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) -> bool {
         let mut open = self.open;
+        let mut save = false;
         egui::Window::new("Settings")
             .open(&mut open)
             .default_size([720.0, 480.0])
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
+                // Pinned to the bottom so it stays put on every tab.
+                egui::TopBottomPanel::bottom("settings_save_row")
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show_inside(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            save = ui
+                                .button("Save")
+                                .on_hover_text("Save now (changes also save on their own)")
+                                .clicked();
+                            match self.last_save {
+                                Some((at, ok)) if at.elapsed() < SAVED_NOTE => {
+                                    if ok {
+                                        ui.label("Saved");
+                                    } else {
+                                        ui.colored_label(
+                                            ui.visuals().warn_fg_color,
+                                            "Could not save (see the notice above)",
+                                        );
+                                    }
+                                    ui.ctx().request_repaint_after(SAVED_NOTE);
+                                }
+                                _ => {}
+                            }
+                        });
+                    });
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.tab, Tab::Profiles, "Profiles");
                     ui.selectable_value(&mut self.tab, Tab::Aliases, "Aliases");
@@ -72,6 +112,7 @@ impl SettingsWindow {
                 }
             });
         self.open = open;
+        save
     }
 
     fn profiles(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
@@ -361,6 +402,15 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.label("Font size");
             ui.add(egui::Slider::new(&mut look.font_size, 8.0..=32.0).step_by(1.0));
             ui.end_row();
+            ui.label("Command line");
+            ui.checkbox(&mut look.input_matches_font, "Match the output font size");
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(
+                &mut look.input_under_output,
+                "Line up with the output (not under the side panel)",
+            );
+            ui.end_row();
             ui.label("Colors");
             egui::ComboBox::from_id_salt("palette")
                 .selected_text(look.palette.clone())
@@ -390,12 +440,48 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.end_row();
             ui.label("Panel position");
             egui::ComboBox::from_id_salt("side_panel_position")
-                .selected_text(look.side_panel_position.label())
+                .selected_text(
+                    look.side_panel_position
+                        .corner_label(look.side_panel_align),
+                )
                 .show_ui(ui, |ui| {
-                    for side in PanelSide::ALL {
-                        ui.selectable_value(&mut look.side_panel_position, side, side.label());
+                    for (side, align) in PanelSide::CORNERS {
+                        let current =
+                            look.side_panel_position == side && look.side_panel_align == align;
+                        if ui
+                            .selectable_label(current, side.corner_label(align))
+                            .clicked()
+                        {
+                            look.side_panel_position = side;
+                            look.side_panel_align = align;
+                        }
                     }
                 });
+            ui.end_row();
+            ui.label("Status details");
+            ui.checkbox(
+                &mut look.show_status_details,
+                "Show the GMCP/MSDP/MSSP tree under the bars",
+            );
+            ui.end_row();
+            ui.label("Hidden status bars");
+            ui.horizontal_wrapped(|ui| {
+                if look.hidden_gauges.is_empty() {
+                    ui.weak("None. Click a bar to hide it.");
+                }
+                let mut shown = None;
+                for label in &look.hidden_gauges {
+                    if ui
+                        .button(format!("Show {label}"))
+                        .clicked()
+                    {
+                        shown = Some(label.clone());
+                    }
+                }
+                if let Some(label) = shown {
+                    look.hidden_gauges.remove(&label);
+                }
+            });
             ui.end_row();
             ui.label("Status bar colors");
             ui.horizontal(|ui| {

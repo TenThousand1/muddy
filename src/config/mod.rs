@@ -13,7 +13,7 @@
 
 pub mod profiles;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,18 @@ pub struct Appearance {
     pub show_side_panel: bool,
     /// Which edge of the window the status/capture panel sits on.
     pub side_panel_position: PanelSide,
+    /// Which end of that edge the contents hug: on the left/right sides,
+    /// Start is the top corner; on the top/bottom, Start is the left corner.
+    pub side_panel_align: PanelAlign,
+    /// Show the GMCP/MSDP/MSSP browser under the status bars.
+    pub show_status_details: bool,
+    /// The command line uses the output's font size instead of the UI's.
+    pub input_matches_font: bool,
+    /// The command line spans only the output column, not under the panel.
+    pub input_under_output: bool,
     pub scrollback_lines: usize,
+    /// Status bars the user hid, by label (e.g. `QUINTESSENCE`).
+    pub hidden_gauges: BTreeSet<String>,
     /// Status bar colors chosen by the user, keyed by the bar's label
     /// (e.g. `HP`, `MANA`) as `[r, g, b]`. Bars not listed use defaults.
     /// Kept last: TOML tables must follow plain values.
@@ -54,7 +65,12 @@ impl Default for Appearance {
             encoding: Encoding::Auto,
             show_side_panel: true,
             side_panel_position: PanelSide::Right,
+            side_panel_align: PanelAlign::Start,
+            show_status_details: true,
+            input_matches_font: true,
+            input_under_output: false,
             scrollback_lines: crate::terminal::DEFAULT_SCROLLBACK,
+            hidden_gauges: BTreeSet::new(),
             gauge_colors: BTreeMap::new(),
         }
     }
@@ -86,6 +102,40 @@ impl PanelSide {
     pub fn is_horizontal(self) -> bool {
         matches!(self, Self::Top | Self::Bottom)
     }
+
+    /// Every edge and corner, in menu order.
+    pub const CORNERS: [(PanelSide, PanelAlign); 8] = [
+        (Self::Left, PanelAlign::Start),
+        (Self::Left, PanelAlign::End),
+        (Self::Right, PanelAlign::Start),
+        (Self::Right, PanelAlign::End),
+        (Self::Top, PanelAlign::Start),
+        (Self::Top, PanelAlign::End),
+        (Self::Bottom, PanelAlign::Start),
+        (Self::Bottom, PanelAlign::End),
+    ];
+
+    /// "Left side, top corner", "Bottom edge, right corner", ...
+    pub fn corner_label(self, align: PanelAlign) -> String {
+        let corner = match (self.is_horizontal(), align) {
+            (false, PanelAlign::Start) => "top",
+            (false, PanelAlign::End) => "bottom",
+            (true, PanelAlign::Start) => "left",
+            (true, PanelAlign::End) => "right",
+        };
+        let edge = if self.is_horizontal() { "edge" } else { "side" };
+        format!("{} {edge}, {corner} corner", self.label())
+    }
+}
+
+/// Which end of its edge the panel's contents sit at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PanelAlign {
+    /// Top (left/right sides) or left (top/bottom edges).
+    #[default]
+    Start,
+    /// Bottom (left/right sides) or right (top/bottom edges).
+    End,
 }
 
 /// How typed input is handled.
@@ -256,6 +306,14 @@ mod tests {
         settings.appearance.encoding = Encoding::Cp437;
         settings.protocols.mxp = false;
         settings.appearance.side_panel_position = PanelSide::Bottom;
+        settings.appearance.input_matches_font = false;
+        settings.appearance.input_under_output = true;
+        settings.appearance.side_panel_align = PanelAlign::End;
+        settings.appearance.show_status_details = false;
+        settings
+            .appearance
+            .hidden_gauges
+            .insert("QUINTESSENCE".into());
         settings
             .appearance
             .gauge_colors
@@ -304,6 +362,24 @@ mod tests {
         assert_eq!(loaded.settings.profiles[0].port, 23);
         assert_eq!(loaded.settings.input, InputSettings::default());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corner_labels() {
+        assert_eq!(
+            PanelSide::Left.corner_label(PanelAlign::End),
+            "Left side, bottom corner"
+        );
+        assert_eq!(
+            PanelSide::Top.corner_label(PanelAlign::End),
+            "Top edge, right corner"
+        );
+        // All eight placements are distinct.
+        let labels: std::collections::BTreeSet<String> = PanelSide::CORNERS
+            .iter()
+            .map(|(side, align)| side.corner_label(*align))
+            .collect();
+        assert_eq!(labels.len(), 8);
     }
 
     #[test]

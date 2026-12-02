@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use muddy::config::{PanelSide, Profile, Settings};
+use muddy::config::{PanelAlign, PanelSide, Profile, Settings};
 use muddy::terminal::{Encoding, Palette};
 use session::{ConnectionState, Session};
 use settings_window::SettingsWindow;
+use status_panel::{GaugePrefs, StatusLayout};
 use terminal_view::{Highlights, LinkAction, TerminalView};
 
 /// How long after the last change settings are written to disk.
@@ -155,10 +156,15 @@ impl MuddyApp {
         self.panel_view.font_size = (look.font_size - 1.0).max(8.0);
     }
 
-    fn save_settings(&mut self) {
+    /// Returns whether the file was written.
+    fn save_settings(&mut self) -> bool {
         self.dirty_since = None;
-        if let Err(error) = self.settings.save() {
-            self.notice = Some(format!("Could not save settings: {error}"));
+        match self.settings.save() {
+            Ok(()) => true,
+            Err(error) => {
+                self.notice = Some(format!("Could not save settings: {error}"));
+                false
+            }
         }
     }
 
@@ -242,13 +248,42 @@ impl MuddyApp {
                     .step_by(1.0)
                     .text("Font size"),
             );
+            ui.checkbox(
+                &mut look.input_matches_font,
+                "Command line matches font size",
+            );
             ui.checkbox(&mut look.show_side_panel, "Side panel (status, captures)");
             ui.add_enabled_ui(look.show_side_panel, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Panel position");
-                    for side in PanelSide::ALL {
-                        ui.radio_value(&mut look.side_panel_position, side, side.label());
+                ui.menu_button("Panel position", |ui| {
+                    for (side, align) in PanelSide::CORNERS {
+                        let current =
+                            look.side_panel_position == side && look.side_panel_align == align;
+                        if ui.radio(current, side.corner_label(align)).clicked() {
+                            look.side_panel_position = side;
+                            look.side_panel_align = align;
+                        }
                     }
+                });
+                ui.checkbox(
+                    &mut look.show_status_details,
+                    "Status details (GMCP/MSDP/MSSP tree)",
+                );
+                ui.add_enabled_ui(!look.hidden_gauges.is_empty(), |ui| {
+                    ui.menu_button("Hidden status bars", |ui| {
+                        let mut shown = None;
+                        for label in &look.hidden_gauges {
+                            if ui.button(format!("Show {label}")).clicked() {
+                                shown = Some(label.clone());
+                            }
+                        }
+                        if let Some(label) = shown {
+                            look.hidden_gauges.remove(&label);
+                        }
+                        ui.separator();
+                        if ui.button("Show all").clicked() {
+                            look.hidden_gauges.clear();
+                        }
+                    });
                 });
             });
             ui.separator();
@@ -457,14 +492,22 @@ impl MuddyApp {
                 move_cursor_to_end(ui.ctx(), input_id, session.command.chars().count());
             }
         }
+        // Optionally match the output's font size so typed text and
+        // server text look the same.
+        let font = if settings.appearance.input_matches_font {
+            egui::FontId::monospace(settings.appearance.font_size)
+        } else {
+            egui::TextStyle::Monospace.resolve(ui.style())
+        };
         ui.horizontal(|ui| {
-            ui.label(if session.remote_echo { "🔒" } else { ">" });
+            let prompt = if session.remote_echo { "🔒" } else { ">" };
+            ui.label(egui::RichText::new(prompt).font(font.clone()));
             let response = ui.add_enabled(
                 connected,
                 egui::TextEdit::singleline(&mut session.command)
                     .id(input_id)
                     .password(session.remote_echo)
-                    .font(egui::TextStyle::Monospace)
+                    .font(font)
                     .desired_width(ui.available_width() - 60.0)
                     .hint_text(if session.remote_echo {
                         "Hidden input (server echo)"
@@ -554,22 +597,65 @@ impl MuddyApp {
         let mut action = None;
         let look = &mut self.settings.appearance;
         let side = look.side_panel_position;
-        let colors = &mut look.gauge_colors;
+        let at_end = look.side_panel_align == PanelAlign::End;
+        let layout = StatusLayout {
+            horizontal: side.is_horizontal(),
+            details: look.show_status_details,
+            // Left/right sides, bottom corner: build from the bottom up.
+            bottom_up: at_end && !side.is_horizontal(),
+        };
+        // Width the bars want side by side, for the right-hand corner of a
+        // top/bottom panel (worked out before the prefs are borrowed).
+        let spacing = ctx.style().spacing.item_spacing.x;
+        let natural_width = session.data.natural_width(spacing, &look.hidden_gauges);
+        let mut prefs = GaugePrefs {
+            colors: &mut look.gauge_colors,
+            hidden: &mut look.hidden_gauges,
+        };
         let panel_view = &mut self.panel_view;
         let contents = |ui: &mut egui::Ui| {
-            ui.horizontal_wrapped(|ui| {
-                if !session.data.is_empty() {
-                    ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
+            let tabs = |ui: &mut egui::Ui, session: &mut Session| {
+                ui.horizontal_wrapped(|ui| {
+                    if !session.data.is_empty() {
+                        ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
+                    }
+                    for name in session.panels.keys() {
+                        ui.selectable_value(&mut session.side_tab, name.clone(), name);
+                    }
+                });
+            };
+            let mut body = |ui: &mut egui::Ui, session: &mut Session| {
+                if let Some(panel) = session.panels.get(&session.side_tab) {
+                    action = panel_view.show(ui, panel, &Highlights::default()).action;
+                } else {
+                    session.data.show(ui, &mut prefs, layout);
                 }
-                for name in session.panels.keys() {
-                    ui.selectable_value(&mut session.side_tab, name.clone(), name);
-                }
-            });
-            ui.separator();
-            if let Some(panel) = session.panels.get(&session.side_tab) {
-                action = panel_view.show(ui, panel, &Highlights::default()).action;
+            };
+            if layout.bottom_up {
+                // Added in reverse: the body lands at the bottom, the tabs
+                // above it, so it still reads tabs-then-body.
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    body(ui, session);
+                    ui.separator();
+                    tabs(ui, session);
+                });
+            } else if at_end {
+                // Top/bottom edge, right corner: park a block on the right.
+                let available = ui.available_width();
+                let width = natural_width.clamp(300.0_f32.min(available), available);
+                ui.horizontal_top(|ui| {
+                    ui.add_space((available - width - spacing).max(0.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        tabs(ui, session);
+                        ui.separator();
+                        body(ui, session);
+                    });
+                });
             } else {
-                session.data.show(ui, colors, side.is_horizontal());
+                tabs(ui, session);
+                ui.separator();
+                body(ui, session);
             }
         };
         // Each side gets its own id so it remembers its own size.
@@ -691,11 +777,20 @@ impl eframe::App for MuddyApp {
                 });
             });
         }
+        // egui gives each panel whatever space is left when it is added. The
+        // side panel first means the command line only spans the output.
+        let input_under_output = self.settings.appearance.input_under_output;
+        let mut panel_action = None;
+        if input_under_output {
+            panel_action = self.side_panel(ctx);
+        }
         egui::TopBottomPanel::bottom("command_bar").show(ctx, |ui| self.command_bar(ui));
         if self.session().search.open {
             egui::TopBottomPanel::bottom("search_bar").show(ctx, |ui| self.search_bar(ui));
         }
-        let panel_action = self.side_panel(ctx);
+        if !input_under_output {
+            panel_action = self.side_panel(ctx);
+        }
 
         let session = &mut self.sessions[self.active];
         let search = &mut session.search;
@@ -724,8 +819,12 @@ impl eframe::App for MuddyApp {
             self.link_action(action);
         }
 
-        self.settings_window.show(ctx, &mut self.settings);
+        let save_now = self.settings_window.show(ctx, &mut self.settings);
         self.sync_settings();
+        if save_now {
+            let ok = self.save_settings();
+            self.settings_window.saved(ok);
+        }
         let title = format!("Muddy — {}", self.sessions[self.active].name);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }

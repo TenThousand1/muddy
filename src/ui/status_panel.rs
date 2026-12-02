@@ -1,7 +1,7 @@
 //! Side panel showing structured data from GMCP, MSDP and MSSP: gauges for
 //! anything that looks like current/maximum stats, then a browsable tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui;
 use serde_json::{Map, Value};
@@ -82,44 +82,87 @@ impl MudData {
         gauges
     }
 
-    /// `colors` holds the user's bar colors (edited from each bar's menu);
-    /// `horizontal` lays the bars out side by side for a top/bottom panel.
-    pub fn show(
-        &self,
-        ui: &mut egui::Ui,
-        colors: &mut BTreeMap<String, [u8; 3]>,
-        horizontal: bool,
-    ) {
-        let gauges = self.gauges();
-        if !gauges.is_empty() {
-            if horizontal {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, current, max) in &gauges {
-                        gauge_bar(
-                            ui,
-                            label,
-                            *current,
-                            *max,
-                            colors,
-                            Some(HORIZONTAL_BAR_WIDTH),
-                        );
-                    }
-                });
+    /// `prefs` holds the user's bar colors and hidden bars (edited from each
+    /// bar's menu). See [`StatusLayout`] for the rest.
+    pub fn show(&self, ui: &mut egui::Ui, prefs: &mut GaugePrefs, layout: StatusLayout) {
+        let gauges = self.visible_gauges(prefs.hidden);
+        if gauges.is_empty() && !layout.details {
+            ui.weak(if prefs.hidden.is_empty() {
+                "No status bars yet. Details are hidden (View menu)."
             } else {
-                for (label, current, max) in &gauges {
-                    gauge_bar(ui, label, *current, *max, colors, None);
+                "All status bars are hidden (View menu to show them)."
+            });
+            return;
+        }
+        if layout.bottom_up {
+            // The caller's layout is bottom-up, so whatever is added first
+            // lands lowest: details, then the bars from last to first. On
+            // screen it still reads bars-then-details, top to bottom.
+            if layout.details {
+                self.details(ui);
+                if !gauges.is_empty() {
+                    ui.separator();
                 }
             }
-            ui.separator();
+            for (label, current, max) in gauges.iter().rev() {
+                gauge_bar(ui, label, *current, *max, prefs, None);
+            }
+            return;
         }
+        if layout.horizontal {
+            ui.horizontal_wrapped(|ui| {
+                for (label, current, max) in &gauges {
+                    gauge_bar(ui, label, *current, *max, prefs, Some(HORIZONTAL_BAR_WIDTH));
+                }
+            });
+        } else {
+            for (label, current, max) in &gauges {
+                gauge_bar(ui, label, *current, *max, prefs, None);
+            }
+        }
+        if layout.details {
+            if !gauges.is_empty() {
+                ui.separator();
+            }
+            self.details(ui);
+        }
+    }
+
+    /// [`Self::gauges`] minus the ones the user hid.
+    fn visible_gauges(&self, hidden: &BTreeSet<String>) -> Vec<(String, f64, f64)> {
+        let mut gauges = self.gauges();
+        gauges.retain(|(label, _, _)| !hidden.contains(label));
+        gauges
+    }
+
+    /// The browsable GMCP/MSDP/MSSP tree, only as tall as it needs to be.
+    fn details(&self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 for (key, value) in &self.entries {
                     show_value(ui, key, value, key);
                 }
             });
     }
+
+    /// Width the bars want when laid side by side, for parking the block in
+    /// the right-hand corner of a top/bottom panel.
+    pub fn natural_width(&self, spacing: f32, hidden: &BTreeSet<String>) -> f32 {
+        let bars = self.visible_gauges(hidden).len().max(1) as f32;
+        bars * (HORIZONTAL_BAR_WIDTH + spacing)
+    }
+}
+
+/// How the status contents are arranged.
+#[derive(Debug, Clone, Copy)]
+pub struct StatusLayout {
+    /// Bars side by side (top/bottom panels).
+    pub horizontal: bool,
+    /// Show the GMCP/MSDP/MSSP browser.
+    pub details: bool,
+    /// The surrounding layout is bottom-up (contents hug the bottom corner).
+    pub bottom_up: bool,
 }
 
 /// Display order for well-known stats: health, mana, endurance/moves,
@@ -172,18 +215,24 @@ fn resolve_color(label: &str, colors: &BTreeMap<String, [u8; 3]>) -> Option<egui
         .or_else(|| gauge_color(label))
 }
 
-/// One gauge. Left- or right-clicking it opens a color menu: swatches,
-/// a full picker, and a reset back to the default.
+/// The user's status-bar choices, borrowed from the settings.
+pub struct GaugePrefs<'a> {
+    pub colors: &'a mut BTreeMap<String, [u8; 3]>,
+    pub hidden: &'a mut BTreeSet<String>,
+}
+
+/// One gauge. Left- or right-clicking it opens its menu: color swatches,
+/// a full picker, reset to default, and hide.
 fn gauge_bar(
     ui: &mut egui::Ui,
     label: &str,
     current: f64,
     max: f64,
-    colors: &mut BTreeMap<String, [u8; 3]>,
+    prefs: &mut GaugePrefs,
     width: Option<f32>,
 ) {
     let fraction = (current / max).clamp(0.0, 1.0) as f32;
-    let fill = resolve_color(label, colors).unwrap_or(ui.visuals().selection.bg_fill);
+    let fill = resolve_color(label, prefs.colors).unwrap_or(ui.visuals().selection.bg_fill);
     let mut bar = egui::ProgressBar::new(fraction).fill(fill).text(format!(
         "{label}  {} / {}",
         fmt_number(current),
@@ -195,20 +244,16 @@ fn gauge_bar(
     let rect = ui.add(bar).rect;
     let response = ui
         .interact(rect, ui.id().with(("gauge", label)), egui::Sense::click())
-        .on_hover_text("Click to change this bar's color");
+        .on_hover_text("Click to change this bar's color or hide it");
     let toggle = response.clicked() || response.secondary_clicked();
     egui::Popup::from_response(&response)
         .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| color_menu(ui, label, fill, colors));
+        .show(|ui| color_menu(ui, label, fill, prefs));
 }
 
-fn color_menu(
-    ui: &mut egui::Ui,
-    label: &str,
-    current: egui::Color32,
-    colors: &mut BTreeMap<String, [u8; 3]>,
-) {
+fn color_menu(ui: &mut egui::Ui, label: &str, current: egui::Color32, prefs: &mut GaugePrefs) {
+    let colors = &mut *prefs.colors;
     ui.strong(format!("{label} color"));
     egui::Grid::new(("swatches", label))
         .spacing([4.0, 4.0])
@@ -257,6 +302,15 @@ fn color_menu(
             egui::Popup::close_all(ui.ctx());
         }
     });
+    ui.separator();
+    if ui
+        .button(format!("Hide {label}"))
+        .on_hover_text("Bring it back from View > Hidden status bars")
+        .clicked()
+    {
+        prefs.hidden.insert(label.to_string());
+        egui::Popup::close_all(ui.ctx());
+    }
 }
 
 fn as_number(value: &Value) -> Option<f64> {
@@ -382,6 +436,27 @@ mod tests {
             json!({"HEALTH": "5", "HEALTH_MAX": "10", "LEVEL": "3"}),
         ));
         assert_eq!(data.gauges(), vec![("HEALTH".into(), 5.0, 10.0)]);
+    }
+
+    #[test]
+    fn hidden_gauges_are_left_out() {
+        let mut data = MudData::default();
+        data.set_gmcp(
+            "Char.Vitals",
+            json!({"hp": 1, "maxhp": 2, "mana": 1, "maxmana": 2,
+                   "quintessence": 0, "maxquintessence": 100}),
+        );
+        let mut hidden = BTreeSet::new();
+        assert_eq!(data.visible_gauges(&hidden).len(), 3);
+        hidden.insert("QUINTESSENCE".to_string());
+        let names: Vec<String> = data
+            .visible_gauges(&hidden)
+            .into_iter()
+            .map(|g| g.0)
+            .collect();
+        assert_eq!(names, ["HP", "MANA"]);
+        // Hiding never touches the data itself.
+        assert_eq!(data.gauges().len(), 3);
     }
 
     #[test]

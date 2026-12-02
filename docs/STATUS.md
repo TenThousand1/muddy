@@ -13,6 +13,28 @@ report for the starter project (`v0.1.0`). The project specification lives in
 
 ## Progress since baseline
 
+### Panel corners, hidden bars, Save button, command line options (`v0.5.9`)
+
+- **Panel position** now picks any of 8 corners: left/right side at the top
+  or bottom, top/bottom edge at the left or right. Bottom corners are built
+  bottom-up so the contents hug the corner and still read top to bottom.
+- **Status details** toggle hides the GMCP/MSDP/MSSP tree; when shown it is
+  only as tall as it needs to be.
+- A gauge's click menu can **hide** it; View > Hidden status bars (and
+  Settings) bring them back. Hidden bars are global, by label.
+- Settings window has a **Save** button (saves now, shows "Saved" for 2 s,
+  or a warning if the write failed); auto-save still runs.
+- Command line: **match the output font size** (default on) and **line up
+  with the output** instead of running under the side panel (default off).
+- Saved as `appearance.side_panel_align`, `show_status_details`,
+  `hidden_gauges`, `input_matches_font`, `input_under_output`.
+
+Validation: 214 tests pass (settings round-trip with every new field,
+hidden bars filtered, eight distinct corner labels); clippy clean. Seen in
+the GUI on a real MUD: left side bottom corner, details hidden, two bars
+hidden, the Save row and the new settings rows. The line-up option was not
+yet checked there.
+
 ### Status panel on any side, gauge colors (`v0.5.8`)
 
 - **Panel position** (View menu and Settings → General): Left, Right
