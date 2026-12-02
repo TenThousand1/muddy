@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.11` (Phase 5 client features, mapper)
+**Current version:** `v0.5.12` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,15 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### No console window on Windows (`v0.5.12`)
+
+- Release builds use the Windows GUI subsystem
+  (`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`):
+  no console window beside the client, and starting it from a terminal
+  does not tie it to that terminal. Debug builds keep the console for
+  logs. Linux unaffected. Checked: the release exe's PE header reports
+  subsystem 2 (GUI).
 
 ### Side tabs (`v0.5.11`)
 

@@ -97,6 +97,12 @@ cargo test
 
 Set `RUST_LOG=debug` to see Telnet negotiation in the log.
 
+To install it as a command (`muddy`), build once with
+`cargo install --path . --locked`; run the same line again after pulling
+to update. On Windows, release builds are a GUI app: no console window,
+and `muddy` returns the terminal at once. Debug builds (`cargo run`) keep a
+console for log messages; release builds on Windows do not show logs.
+
 ### Settings, profiles, aliases and triggers
 
 Open **Settings** in the menu bar. Settings are saved automatically to

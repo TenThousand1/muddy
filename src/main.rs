@@ -1,3 +1,8 @@
+// Release builds on Windows are a GUI app: no console window, and starting
+// it from a terminal does not tie it to that terminal. Debug builds keep the
+// console so log messages show while developing. No effect on Linux.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ui;
 
 use eframe::egui;
