@@ -1201,5 +1201,12 @@ impl eframe::App for MuddyApp {
         for session in &mut self.sessions {
             session.stop_log();
         }
+        // Closing the tabs starts their map pushes together; then wait for
+        // them all, with one deadline rather than one per tab.
+        self.sessions.clear();
+        let unfinished = session::wait_for_closing_pushes(session::CLOSE_PUSH_WAIT);
+        if unfinished > 0 {
+            tracing::warn!(unfinished, "quit before every map push finished");
+        }
     }
 }

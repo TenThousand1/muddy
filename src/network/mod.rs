@@ -5,6 +5,11 @@
 //! [`ConnectionHandle`] sends [`ClientCommand`]s in, and [`NetworkEvent`]s come
 //! out. Nothing here knows about the GUI. A [`Notify`] callback lets the GUI
 //! wake up when an event arrives instead of polling.
+//!
+//! The event queue is bounded ([`EVENT_QUEUE_LEN`] events of at most
+//! [`MAX_DATA_EVENT`] bytes): when the GUI falls behind, the task stops
+//! reading the socket until there is room again. Server output is never
+//! dropped to keep within the bound.
 
 pub mod tls;
 
@@ -23,6 +28,20 @@ use crate::telnet::{SessionEvent, TelnetConfig, TelnetSession};
 
 /// How long to wait for the TCP connection before giving up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Most events waiting for the client. With [`MAX_DATA_EVENT`] this caps
+/// queued server output at 16 MiB.
+pub const EVENT_QUEUE_LEN: usize = 256;
+
+/// Largest [`NetworkEvent::Data`]; bigger output is sent in several events.
+pub const MAX_DATA_EVENT: usize = 64 * 1024;
+
+/// How long closing the connection may take when the server is not
+/// reading (a TLS close has to write).
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Disconnect reason when the user asked for it.
+const USER_DISCONNECT: &str = "Disconnected by user";
 
 /// Events from the connection task to the client.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,9 +117,9 @@ pub fn connect(
     tls: TlsMode,
     config: TelnetConfig,
     notify: Notify,
-) -> (ConnectionHandle, mpsc::UnboundedReceiver<NetworkEvent>) {
+) -> (ConnectionHandle, mpsc::Receiver<NetworkEvent>) {
     let (command_tx, command_rx) = mpsc::unbounded_channel();
-    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE_LEN);
     let events = EventSink {
         tx: event_tx,
         notify,
@@ -114,16 +133,54 @@ pub fn connect(
     )
 }
 
+/// Takes queued events for one frame: everything up to `data_budget` bytes
+/// of [`NetworkEvent::Data`] (other events are free). Returns the events
+/// and whether it stopped at the budget, so more may be waiting.
+pub fn take_events(
+    events: &mut mpsc::Receiver<NetworkEvent>,
+    data_budget: usize,
+) -> (Vec<NetworkEvent>, bool) {
+    let mut taken = Vec::new();
+    let mut bytes = 0;
+    while bytes < data_budget {
+        let Ok(event) = events.try_recv() else {
+            return (taken, false);
+        };
+        if let NetworkEvent::Data(data) = &event {
+            bytes += data.len();
+        }
+        taken.push(event);
+    }
+    (taken, true)
+}
+
 struct EventSink {
-    tx: mpsc::UnboundedSender<NetworkEvent>,
+    tx: mpsc::Sender<NetworkEvent>,
     notify: Notify,
 }
 
 impl EventSink {
-    fn send(&self, event: NetworkEvent) {
-        if self.tx.send(event).is_ok() {
+    /// Queues an event, waiting while the queue is full. Returns false if
+    /// the client has gone (dropped its receiver).
+    async fn send(&self, event: NetworkEvent) -> bool {
+        let sent = self.tx.send(event).await.is_ok();
+        if sent {
             (self.notify)();
         }
+        sent
+    }
+
+    /// Queues server output in pieces of at most [`MAX_DATA_EVENT`] bytes.
+    async fn send_data(&self, bytes: Vec<u8>) -> bool {
+        if bytes.len() <= MAX_DATA_EVENT {
+            return self.send(NetworkEvent::Data(bytes)).await;
+        }
+        for chunk in bytes.chunks(MAX_DATA_EVENT) {
+            if !self.send(NetworkEvent::Data(chunk.to_vec())).await {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -136,7 +193,12 @@ async fn run_connection(
     events: EventSink,
 ) {
     let address = format!("{host}:{port}");
-    events.send(NetworkEvent::Status(format!("Connecting to {address}...")));
+    if !events
+        .send(NetworkEvent::Status(format!("Connecting to {address}...")))
+        .await
+    {
+        return;
+    }
 
     // Connect, while still honoring Disconnect and window-size updates.
     let connecting = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&address));
@@ -146,11 +208,11 @@ async fn run_connection(
             result = &mut connecting => match result {
                 Ok(Ok(stream)) => break stream,
                 Ok(Err(error)) => {
-                    events.send(NetworkEvent::Disconnected(describe_connect_error(&error, &address)));
+                    events.send(NetworkEvent::Disconnected(describe_connect_error(&error, &address))).await;
                     return;
                 }
                 Err(_) => {
-                    events.send(NetworkEvent::Disconnected(timeout_message(&address)));
+                    events.send(NetworkEvent::Disconnected(timeout_message(&address))).await;
                     return;
                 }
             },
@@ -162,7 +224,7 @@ async fn run_connection(
                     warn!("message dropped: not connected yet");
                 }
                 Some(ClientCommand::Disconnect) | None => {
-                    events.send(NetworkEvent::Disconnected("Cancelled".into()));
+                    events.send(NetworkEvent::Disconnected("Cancelled".into())).await;
                     return;
                 }
             },
@@ -179,7 +241,7 @@ async fn run_connection(
         let secure = match tls_handshake(stream, &host, &address, tls).await {
             Ok(secure) => secure,
             Err(reason) => {
-                events.send(NetworkEvent::Disconnected(reason));
+                events.send(NetworkEvent::Disconnected(reason)).await;
                 return;
             }
         };
@@ -192,17 +254,22 @@ async fn run_connection(
             .replace("TLSv1 ", "TLS 1.")
             .replace("TLSv1", "TLS 1");
         info!(%address, %version, "TLS established");
-        events.send(NetworkEvent::Connected);
-        events.send(NetworkEvent::Secure(version));
+        if !events.send(NetworkEvent::Connected).await
+            || !events.send(NetworkEvent::Secure(version)).await
+        {
+            return;
+        }
         let (reader, writer) = tokio::io::split(secure);
         session_loop(reader, writer, session, commands, &events).await
     } else {
-        events.send(NetworkEvent::Connected);
+        if !events.send(NetworkEvent::Connected).await {
+            return;
+        }
         let (reader, writer) = stream.into_split();
         session_loop(reader, writer, session, commands, &events).await
     };
     info!(%address, %reason, "disconnected");
-    events.send(NetworkEvent::Disconnected(reason));
+    events.send(NetworkEvent::Disconnected(reason)).await;
 }
 
 /// Performs the TLS handshake, with a timeout and readable errors.
@@ -244,53 +311,122 @@ where
                 Ok(count) => {
                     let mut fatal = None;
                     for event in session.receive(&buffer[..count]) {
-                        match event {
-                            SessionEvent::Data(bytes) => events.send(NetworkEvent::Data(bytes)),
-                            SessionEvent::Prompt => events.send(NetworkEvent::Prompt),
-                            SessionEvent::RemoteEcho(on) => events.send(NetworkEvent::RemoteEcho(on)),
-                            SessionEvent::OptionChanged(_) => {}
+                        // Waits while the client's queue is full, so a slow
+                        // client slows down reading instead of losing output.
+                        let delivered = match event {
+                            SessionEvent::Data(bytes) => events.send_data(bytes).await,
+                            SessionEvent::Prompt => events.send(NetworkEvent::Prompt).await,
+                            SessionEvent::RemoteEcho(on) => {
+                                events.send(NetworkEvent::RemoteEcho(on)).await
+                            }
+                            SessionEvent::OptionChanged(_) => true,
                             SessionEvent::Subnegotiation { option, data } => {
                                 tracing::debug!(option, len = data.len(), "unhandled subnegotiation");
+                                true
                             }
-                            SessionEvent::Error(error) => fatal = Some(error),
+                            SessionEvent::Error(error) => {
+                                fatal = Some(error);
+                                true
+                            }
                             protocol => {
                                 tracing::debug!(?protocol, "protocol event");
-                                events.send(NetworkEvent::Protocol(protocol));
+                                events.send(NetworkEvent::Protocol(protocol)).await
                             }
+                        };
+                        if !delivered {
+                            close(&mut writer, &[]).await;
+                            return "Client closed the connection".into();
                         }
                     }
                     if let Some(error) = fatal {
-                        let _ = writer.write_all(&session.take_output()).await;
-                        let _ = writer.shutdown().await;
+                        let output = session.take_output();
+                        close(&mut writer, &output).await;
                         return format!("Protocol error: {error}");
                     }
                 }
                 Err(error) => return error.to_string(),
             },
             command = commands.recv() => match command {
-                Some(ClientCommand::SendLine(line)) => session.send_line(&line),
-                Some(ClientCommand::SendGmcp(message)) => {
-                    if !session.send_gmcp(&message) {
-                        warn!(package = %message.package, "GMCP not enabled; message dropped");
-                    }
-                }
-                Some(ClientCommand::WindowSize { columns, rows }) => {
-                    session.set_window_size(columns, rows);
-                }
                 Some(ClientCommand::Disconnect) | None => {
-                    let _ = writer.shutdown().await;
-                    return "Disconnected by user".into();
+                    close(&mut writer, &[]).await;
+                    return USER_DISCONNECT.into();
                 }
+                Some(command) => apply_command(&mut session, command),
             },
         }
 
-        let output = session.take_output();
-        if !output.is_empty()
-            && let Err(error) = writer.write_all(&output).await
-        {
-            return error.to_string();
+        // Commands that arrive during a slow write queue more output, so
+        // keep writing until nothing is left.
+        loop {
+            let output = session.take_output();
+            if output.is_empty() {
+                break;
+            }
+            if let Err(reason) =
+                write_or_disconnect(&mut writer, &output, &mut session, &mut commands).await
+            {
+                return reason;
+            }
         }
     }
+}
+
+/// Carries out a command other than Disconnect (callers handle that).
+fn apply_command(session: &mut TelnetSession, command: ClientCommand) {
+    match command {
+        ClientCommand::SendLine(line) => session.send_line(&line),
+        ClientCommand::SendGmcp(message) => {
+            if !session.send_gmcp(&message) {
+                warn!(package = %message.package, "GMCP not enabled; message dropped");
+            }
+        }
+        ClientCommand::WindowSize { columns, rows } => session.set_window_size(columns, rows),
+        ClientCommand::Disconnect => {}
+    }
+}
+
+/// Writes `data`, still taking commands while the server is slow to read:
+/// Disconnect (or a dropped handle) gives up on the write, anything else is
+/// queued in `session` for the next write. Returns the disconnect reason.
+async fn write_or_disconnect<W>(
+    writer: &mut W,
+    data: &[u8],
+    session: &mut TelnetSession,
+    commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
+) -> Result<(), String>
+where
+    W: AsyncWrite + Unpin,
+{
+    let result = {
+        // Pinned once, so a command arriving mid-write does not restart it.
+        let write = writer.write_all(data);
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                result = &mut write => break result.map_err(|error| error.to_string()),
+                command = commands.recv() => match command {
+                    Some(ClientCommand::Disconnect) | None => break Err(USER_DISCONNECT.to_string()),
+                    Some(command) => apply_command(session, command),
+                },
+            }
+        }
+    };
+    if matches!(&result, Err(reason) if reason == USER_DISCONNECT) {
+        close(writer, &[]).await;
+    }
+    result
+}
+
+/// Sends any last bytes and shuts the connection down, giving up after
+/// [`CLOSE_TIMEOUT`] if the server is not reading.
+async fn close<W: AsyncWrite + Unpin>(writer: &mut W, last: &[u8]) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+        if !last.is_empty() {
+            let _ = writer.write_all(last).await;
+        }
+        let _ = writer.shutdown().await;
+    })
+    .await;
 }
 
 /// Explains a connect timeout. A firewall that drops packets (common on
@@ -380,5 +516,195 @@ mod tests {
             describe_connect_error(&other, "h:1"),
             "Could not connect to h:1: something odd"
         );
+    }
+
+    // --- Event queue and slow peers -------------------------------------
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn sink(len: usize) -> (EventSink, mpsc::Receiver<NetworkEvent>) {
+        let (tx, rx) = mpsc::channel(len);
+        let notify: Notify = Arc::new(|| {});
+        (EventSink { tx, notify }, rx)
+    }
+
+    /// Runs `session_loop` on one end of an in-memory pipe; the other end
+    /// plays the server.
+    fn start_loop(
+        pipe_size: usize,
+        queue_len: usize,
+    ) -> (
+        tokio::io::DuplexStream,
+        mpsc::UnboundedSender<ClientCommand>,
+        mpsc::Receiver<NetworkEvent>,
+        tokio::task::JoinHandle<String>,
+    ) {
+        let (client, server) = tokio::io::duplex(pipe_size);
+        let (reader, writer) = tokio::io::split(client);
+        let (events, rx) = sink(queue_len);
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            session_loop(
+                reader,
+                writer,
+                TelnetSession::default(),
+                command_rx,
+                &events,
+            )
+            .await
+        });
+        (server, commands, rx, task)
+    }
+
+    /// Plain text with no Telnet bytes in it.
+    fn text(len: usize) -> Vec<u8> {
+        (0..len).map(|i| b'a' + (i % 26) as u8).collect()
+    }
+
+    async fn collect_data(rx: &mut mpsc::Receiver<NetworkEvent>, len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        while out.len() < len {
+            match tokio::time::timeout(WAIT, rx.recv())
+                .await
+                .expect("timed out")
+            {
+                Some(NetworkEvent::Data(data)) => {
+                    assert!(data.len() <= MAX_DATA_EVENT);
+                    out.extend(data);
+                }
+                Some(_) => {}
+                None => panic!("event channel closed early"),
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn slow_client_gets_backpressure_and_every_byte_in_order() {
+        let (mut server, _commands, mut rx, task) = start_loop(64 * 1024, EVENT_QUEUE_LEN);
+        let sent = text(8 * 1024 * 1024);
+        let payload = sent.clone();
+        let writing = tokio::spawn(async move {
+            server.write_all(&payload).await.unwrap();
+            server
+        });
+
+        // The client is not reading events: the queue fills up and stays
+        // at its bound, and the server cannot finish writing.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(rx.len(), EVENT_QUEUE_LEN);
+        assert!(!writing.is_finished(), "reading should have paused");
+
+        // Once the client catches up, everything arrives in order.
+        assert_eq!(collect_data(&mut rx, sent.len()).await, sent);
+        drop(writing.await.unwrap());
+        let reason = tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        assert_eq!(reason, "Remote host closed the connection");
+    }
+
+    #[tokio::test]
+    async fn dropped_receiver_ends_the_connection() {
+        let (mut server, _commands, rx, task) = start_loop(64 * 1024, 4);
+        let flood = tokio::spawn(async move {
+            let chunk = text(16 * 1024);
+            while server.write_all(&chunk).await.is_ok() {}
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(rx);
+        let reason = tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        assert_eq!(reason, "Client closed the connection");
+        flood.abort();
+    }
+
+    #[tokio::test]
+    async fn disconnect_works_while_the_server_is_not_reading() {
+        let (_server, commands, _rx, task) = start_loop(1024, EVENT_QUEUE_LEN);
+        // Far more than the pipe holds: the write blocks.
+        commands
+            .send(ClientCommand::SendLine("x".repeat(1024 * 1024)))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+        commands.send(ClientCommand::Disconnect).unwrap();
+        let reason = tokio::time::timeout(WAIT, task)
+            .await
+            .expect("disconnect ignored during a blocked write")
+            .unwrap();
+        assert_eq!(reason, USER_DISCONNECT);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_works_while_the_server_is_not_reading() {
+        let (_server, commands, _rx, task) = start_loop(1024, EVENT_QUEUE_LEN);
+        commands
+            .send(ClientCommand::SendLine("x".repeat(1024 * 1024)))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(commands);
+        let reason = tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        assert_eq!(reason, USER_DISCONNECT);
+    }
+
+    #[tokio::test]
+    async fn lines_typed_during_a_slow_write_are_sent() {
+        let (mut server, commands, _rx, task) = start_loop(1024, EVENT_QUEUE_LEN);
+        let big = "x".repeat(100 * 1024);
+        commands.send(ClientCommand::SendLine(big.clone())).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        commands
+            .send(ClientCommand::SendLine("after".into()))
+            .unwrap();
+
+        let expected = format!("{big}\r\nafter\r\n").into_bytes();
+        let mut received = vec![0; expected.len()];
+        tokio::time::timeout(WAIT, server.read_exact(&mut received))
+            .await
+            .expect("queued line was not sent")
+            .unwrap();
+        assert_eq!(received, expected);
+        drop(commands);
+        tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn large_mccp_output_is_split_into_bounded_events() {
+        use crate::telnet::commands::{IAC, SB, SE, WILL, option};
+        let (mut server, _commands, mut rx, _task) = start_loop(64 * 1024, EVENT_QUEUE_LEN);
+        let plain = text(1024 * 1024);
+        let mut input = vec![IAC, WILL, option::MCCP2, IAC, SB, option::MCCP2, IAC, SE];
+        input.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+        server.write_all(&input).await.unwrap();
+        // collect_data checks each event is at most MAX_DATA_EVENT.
+        assert_eq!(collect_data(&mut rx, plain.len()).await, plain);
+    }
+
+    #[tokio::test]
+    async fn take_events_stops_at_the_data_budget() {
+        let (tx, mut rx) = mpsc::channel(16);
+        for _ in 0..5 {
+            tx.send(NetworkEvent::Data(vec![b'a'; 100])).await.unwrap();
+        }
+        tx.send(NetworkEvent::Prompt).await.unwrap();
+
+        let (first, more) = take_events(&mut rx, 250);
+        assert_eq!(first.len(), 3, "stops once 250 bytes are reached");
+        assert!(more);
+        let (rest, more) = take_events(&mut rx, 250);
+        assert_eq!(rest.len(), 3);
+        assert_eq!(rest[2], NetworkEvent::Prompt);
+        assert!(!more);
+
+        // Events without data never use up the budget.
+        for _ in 0..10 {
+            tx.send(NetworkEvent::Prompt).await.unwrap();
+        }
+        tx.send(NetworkEvent::Disconnected("bye".into()))
+            .await
+            .unwrap();
+        let (taken, more) = take_events(&mut rx, 1);
+        assert_eq!(taken.len(), 11);
+        assert!(!more);
     }
 }

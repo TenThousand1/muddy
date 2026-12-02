@@ -20,12 +20,7 @@ async fn listener() -> (TcpListener, u16) {
     (listener, port)
 }
 
-fn start_client(
-    port: u16,
-) -> (
-    network::ConnectionHandle,
-    mpsc::UnboundedReceiver<NetworkEvent>,
-) {
+fn start_client(port: u16) -> (network::ConnectionHandle, mpsc::Receiver<NetworkEvent>) {
     network::connect(
         &tokio::runtime::Handle::current(),
         "127.0.0.1".into(),
@@ -36,7 +31,7 @@ fn start_client(
     )
 }
 
-async fn next_event(events: &mut mpsc::UnboundedReceiver<NetworkEvent>) -> NetworkEvent {
+async fn next_event(events: &mut mpsc::Receiver<NetworkEvent>) -> NetworkEvent {
     tokio::time::timeout(TIMEOUT, events.recv())
         .await
         .expect("timed out waiting for event")
@@ -44,7 +39,7 @@ async fn next_event(events: &mut mpsc::UnboundedReceiver<NetworkEvent>) -> Netwo
 }
 
 /// Skips status messages.
-async fn next_significant(events: &mut mpsc::UnboundedReceiver<NetworkEvent>) -> NetworkEvent {
+async fn next_significant(events: &mut mpsc::Receiver<NetworkEvent>) -> NetworkEvent {
     loop {
         match next_event(events).await {
             NetworkEvent::Status(_) => continue,

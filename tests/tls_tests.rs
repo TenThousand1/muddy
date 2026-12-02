@@ -34,10 +34,7 @@ fn acceptor() -> TlsAcceptor {
 fn start_client(
     port: u16,
     tls: TlsMode,
-) -> (
-    network::ConnectionHandle,
-    mpsc::UnboundedReceiver<NetworkEvent>,
-) {
+) -> (network::ConnectionHandle, mpsc::Receiver<NetworkEvent>) {
     network::connect(
         &tokio::runtime::Handle::current(),
         "localhost".into(),
@@ -48,7 +45,7 @@ fn start_client(
     )
 }
 
-async fn next_significant(events: &mut mpsc::UnboundedReceiver<NetworkEvent>) -> NetworkEvent {
+async fn next_significant(events: &mut mpsc::Receiver<NetworkEvent>) -> NetworkEvent {
     loop {
         let event = tokio::time::timeout(TIMEOUT, events.recv())
             .await

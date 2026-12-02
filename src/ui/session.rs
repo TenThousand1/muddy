@@ -176,7 +176,7 @@ pub struct Session {
     /// This tab's map pan/zoom/follow and route editor state.
     pub map_view: MapView,
     connection: Option<ConnectionHandle>,
-    events: Option<mpsc::UnboundedReceiver<NetworkEvent>>,
+    events: Option<mpsc::Receiver<NetworkEvent>>,
     pub state: ConnectionState,
     /// Server is echoing input (e.g. password prompt): mask and don't echo.
     pub remote_echo: bool,
@@ -1091,8 +1091,12 @@ impl Session {
     pub fn poll(&mut self, settings: &Settings) -> bool {
         let mut received = Vec::new();
         if let Some(events) = &mut self.events {
-            while let Ok(event) = events.try_recv() {
-                received.push(event);
+            let more;
+            (received, more) = network::take_events(events, POLL_DATA_BUDGET);
+            // The rest waits for the next frame, so a flood of output
+            // cannot freeze this one.
+            if more && let Some(ctx) = &self.repaint {
+                ctx.request_repaint();
             }
         }
         let any = !received.is_empty();
@@ -1400,26 +1404,67 @@ enum SyncDone {
     },
 }
 
-/// How long closing a tab or quitting waits for the last map push.
-const CLOSE_PUSH_WAIT: Duration = Duration::from_secs(20);
+/// Most server output (bytes) one frame processes; the rest waits for the
+/// next frame.
+const POLL_DATA_BUDGET: usize = 256 * 1024;
 
-/// Closing a tab or quitting saves the map, and with sync on pushes it,
-/// waiting a little so the push is not cut off.
+/// How long quitting waits, in total, for the last map pushes.
+pub const CLOSE_PUSH_WAIT: Duration = Duration::from_secs(20);
+
+/// Map pushes started by closing tabs, still running. Quitting waits for
+/// them (see [`wait_for_closing_pushes`]); closing one tab does not.
+static CLOSING_PUSHES: std::sync::Mutex<Vec<std_mpsc::Receiver<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Remembers a push that signals `done` when it finishes.
+fn register_closing_push(done: std_mpsc::Receiver<()>) {
+    let mut pushes = CLOSING_PUSHES.lock().unwrap_or_else(|e| e.into_inner());
+    // Forget the ones that already finished.
+    pushes.retain(|push| matches!(push.try_recv(), Err(std_mpsc::TryRecvError::Empty)));
+    pushes.push(done);
+}
+
+/// Waits for the closing tabs' map pushes, at most `limit` in total.
+/// Returns how many were still running when it gave up.
+pub fn wait_for_closing_pushes(limit: Duration) -> usize {
+    let deadline = Instant::now() + limit;
+    let pushes = std::mem::take(&mut *CLOSING_PUSHES.lock().unwrap_or_else(|e| e.into_inner()));
+    pushes
+        .into_iter()
+        .filter(|push| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            matches!(
+                push.recv_timeout(left),
+                Err(std_mpsc::RecvTimeoutError::Timeout)
+            )
+        })
+        .count()
+}
+
+/// Closing a tab or quitting saves the map, and with sync on pushes it in
+/// the background. A tab sharing its map with another open tab (an alt on
+/// the same server) leaves the push to that tab, which has the newer map.
 impl Drop for Session {
     fn drop(&mut self) {
         self.save_map();
         let Some(sync) = &self.sync else {
             return;
         };
+        if Rc::strong_count(&self.map) > 1 {
+            return;
+        }
         if self.map.borrow().write_to(&sync.own).is_err() {
             return;
         }
         let (dir, own, label) = (sync.dir.clone(), sync.own.clone(), sync.label.clone());
         let (tx, rx) = std_mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(map_sync::push(&dir, &own, &label));
+            if let Err(error) = map_sync::push(&dir, &own, &label) {
+                tracing::warn!(%error, "map push on close failed");
+            }
+            let _ = tx.send(());
         });
-        let _ = rx.recv_timeout(CLOSE_PUSH_WAIT);
+        register_closing_push(rx);
     }
 }
 
@@ -1436,7 +1481,37 @@ fn short_reason(reason: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::short_reason;
+    use super::{
+        Duration, Instant, register_closing_push, short_reason, std_mpsc, wait_for_closing_pushes,
+    };
+
+    /// Unfinished pushes share one deadline instead of each getting their
+    /// own; finished ones do not hold quitting up. (One test, as the list
+    /// of closing pushes is shared by the whole process.)
+    #[test]
+    fn closing_pushes_share_one_deadline() {
+        let mut stuck = Vec::new();
+        for _ in 0..3 {
+            let (tx, rx) = std_mpsc::channel::<()>();
+            stuck.push(tx); // Kept alive: these pushes never finish.
+            register_closing_push(rx);
+        }
+        let (done_tx, done_rx) = std_mpsc::channel();
+        register_closing_push(done_rx);
+        done_tx.send(()).unwrap();
+
+        let start = Instant::now();
+        assert_eq!(wait_for_closing_pushes(Duration::from_millis(300)), 3);
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        assert!(
+            waited < Duration::from_millis(800),
+            "waited per push: {waited:?}"
+        );
+        // Nothing left to wait for afterwards.
+        assert_eq!(wait_for_closing_pushes(Duration::from_secs(5)), 0);
+        drop(stuck);
+    }
 
     #[test]
     fn short_reasons() {

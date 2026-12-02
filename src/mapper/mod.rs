@@ -8,8 +8,10 @@
 //! No drawing here: the map is plain data, saved as JSON per server
 //! (`<config>/maps/<host>_<port>.json`), and tested without the GUI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,17 +34,38 @@ pub struct Position {
 }
 
 impl Position {
-    pub fn offset(self, (dx, dy, dz): (i32, i32, i32)) -> Self {
-        Self {
-            x: self.x + dx,
-            y: self.y + dy,
-            z: self.z + dz,
-        }
+    /// The square `step` away, or `None` if that is off the grid (only
+    /// possible near the `i32` limits, i.e. with a corrupt map file).
+    pub fn offset(self, (dx, dy, dz): (i32, i32, i32)) -> Option<Self> {
+        Some(Self {
+            x: self.x.checked_add(dx)?,
+            y: self.y.checked_add(dy)?,
+            z: self.z.checked_add(dz)?,
+        })
     }
 
-    fn back(self, (dx, dy, dz): (i32, i32, i32)) -> Self {
-        self.offset((-dx, -dy, -dz))
+    /// The square `step` back, or `None` if that is off the grid.
+    fn back(self, (dx, dy, dz): (i32, i32, i32)) -> Option<Self> {
+        Some(Self {
+            x: self.x.checked_sub(dx)?,
+            y: self.y.checked_sub(dy)?,
+            z: self.z.checked_sub(dz)?,
+        })
     }
+}
+
+/// Largest map file Muddy will read (about 190,000 rooms). Bigger files
+/// are reported as unreadable and left as they are.
+pub const MAX_MAP_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What [`WorldMap::merge_report`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MergeOutcome {
+    /// Rooms added to this map.
+    pub added: usize,
+    /// New rooms left out because their position would be off the grid
+    /// (only possible with a corrupt map file).
+    pub skipped: Vec<RoomId>,
 }
 
 /// One known room.
@@ -441,6 +464,11 @@ impl WorldMap {
     /// copies the newer edit wins, and a delete or rename newer than every
     /// copy removes it. Returns how many rooms were added.
     pub fn merge(&mut self, other: &WorldMap) -> usize {
+        self.merge_report(other).added
+    }
+
+    /// [`merge`](Self::merge), also listing rooms that could not be placed.
+    pub fn merge_report(&mut self, other: &WorldMap) -> MergeOutcome {
         let mut changed = false;
         let mut missing: Vec<&Room> = Vec::new();
         for theirs in other.rooms.values() {
@@ -475,7 +503,16 @@ impl WorldMap {
 
         // New rooms: place each next to a room already on this map, through
         // an exit either way, repeating so chains of new rooms follow.
-        let added = missing.len();
+        let new_rooms = missing.len();
+        // Which of our rooms have an exit to each room, in id order (as
+        // `rooms` iterates), so a new room finds a neighbour leading to it
+        // without scanning every room. Kept up to date as rooms are added.
+        let mut leading_to: HashMap<RoomId, BTreeSet<RoomId>> = HashMap::new();
+        for ours in self.rooms.values() {
+            for target in ours.exits.values() {
+                leading_to.entry(*target).or_default().insert(ours.id);
+            }
+        }
         loop {
             let mut progress = false;
             missing.retain(|theirs| {
@@ -484,15 +521,16 @@ impl WorldMap {
                     .iter()
                     .find_map(|(direction, target)| {
                         let step = direction_offset(direction)?;
-                        Some(self.rooms.get(target)?.position.back(step))
+                        self.rooms.get(target)?.position.back(step)
                     })
                     .or_else(|| {
-                        self.rooms.values().find_map(|ours| {
+                        leading_to.get(&theirs.id)?.iter().find_map(|id| {
+                            let ours = self.rooms.get(id)?;
                             ours.exits.iter().find_map(|(direction, target)| {
                                 (*target == theirs.id)
                                     .then(|| direction_offset(direction))
                                     .flatten()
-                                    .map(|step| ours.position.offset(step))
+                                    .and_then(|step| ours.position.offset(step))
                             })
                         })
                     });
@@ -500,6 +538,9 @@ impl WorldMap {
                     Some(position) => {
                         let mut room = (*theirs).clone();
                         room.position = position;
+                        for target in room.exits.values() {
+                            leading_to.entry(*target).or_default().insert(room.id);
+                        }
                         self.rooms.insert(room.id, room);
                         progress = true;
                         false
@@ -512,17 +553,26 @@ impl WorldMap {
             }
         }
         // Not connected to anything here: keep their own layout, moved
-        // clear of this map.
+        // clear of this map. Worked out in i64 so extreme coordinates in a
+        // corrupt file cannot overflow; a room that would land off the grid
+        // is skipped.
+        let mut skipped = Vec::new();
         if !missing.is_empty() {
             let right = self.rooms.values().map(|r| r.position.x).max();
             let left = missing.iter().map(|r| r.position.x).min().unwrap_or(0);
-            let shift = right.map_or(0, |right| right + 5 - left);
+            let shift = right.map_or(0, |right| i64::from(right) + 5 - i64::from(left));
             for theirs in missing {
-                let mut room = theirs.clone();
-                room.position.x += shift;
-                self.rooms.insert(room.id, room);
+                match i32::try_from(i64::from(theirs.position.x) + shift) {
+                    Ok(x) => {
+                        let mut room = theirs.clone();
+                        room.position.x = x;
+                        self.rooms.insert(room.id, room);
+                    }
+                    Err(_) => skipped.push(theirs.id),
+                }
             }
         }
+        let added = new_rooms - skipped.len();
         changed |= added > 0;
 
         // Folders: union, so a folder made on either computer shows.
@@ -583,7 +633,7 @@ impl WorldMap {
         self.location_times.retain(|key, _| kept.contains(key));
 
         self.dirty |= changed;
-        added
+        MergeOutcome { added, skipped }
     }
 
     /// True if a route other than the one with key `except` already has
@@ -753,22 +803,23 @@ impl WorldMap {
         exits: &BTreeMap<String, RoomId>,
     ) -> Position {
         // Walked here: the previous room has an exit leading to this one.
+        // A position off the grid (corrupt map file) skips to the next rule.
         if let Some(from) = previous.and_then(|p| self.rooms.get(&p)) {
-            if let Some(step) = from
+            if let Some(position) = from
                 .exits
                 .iter()
                 .filter(|(_, target)| **target == id)
-                .find_map(|(direction, _)| direction_offset(direction))
+                .find_map(|(direction, _)| from.position.offset(direction_offset(direction)?))
             {
-                return from.position.offset(step);
+                return position;
             }
             // The exit back to where we came from tells the same thing.
-            if let Some(step) = exits
+            if let Some(position) = exits
                 .iter()
                 .filter(|(_, target)| **target == from.id)
-                .find_map(|(direction, _)| direction_offset(direction))
+                .find_map(|(direction, _)| from.position.back(direction_offset(direction)?))
             {
-                return from.position.back(step);
+                return position;
             }
         }
         // Arrived some other way (recall, portal): next to any known
@@ -776,30 +827,46 @@ impl WorldMap {
         for (direction, target) in exits {
             if let (Some(step), Some(neighbour)) =
                 (direction_offset(direction), self.rooms.get(target))
+                && let Some(position) = neighbour.position.back(step)
             {
-                return neighbour.position.back(step);
+                return position;
             }
         }
-        // Nothing known nearby: start a new island east of everything.
-        match self.rooms.values().map(|room| room.position.x).max() {
-            Some(max_x) => Position {
-                x: max_x + 5,
+        // Nothing known nearby: start a new island east of everything (or
+        // west, if east is off the grid).
+        let xs = || self.rooms.values().map(|room| room.position.x);
+        match (xs().max(), xs().min()) {
+            (Some(max_x), Some(min_x)) => Position {
+                x: max_x
+                    .checked_add(5)
+                    .or_else(|| min_x.checked_sub(5))
+                    .unwrap_or(0),
                 y: 0,
                 z: 0,
             },
-            None => Position::default(),
+            _ => Position::default(),
         }
     }
 
-    /// Reads a map file. A missing file is an empty map.
+    /// Reads a map file. A missing file is an empty map; one over
+    /// [`MAX_MAP_FILE_BYTES`] is an error.
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        Self::load_limited(path, MAX_MAP_FILE_BYTES)
+    }
+
+    fn load_limited(path: &Path, limit: u64) -> std::io::Result<Self> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::new());
             }
             Err(error) => return Err(error),
         };
+        if file.metadata()?.len() > limit {
+            return Err(too_big(limit));
+        }
+        // Bounded again while reading, in case the file grows meanwhile.
+        let text = read_capped(file, limit)?;
         let mut map: Self = serde_json::from_str(&text)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         if map.version > MAP_VERSION {
@@ -831,10 +898,44 @@ impl WorldMap {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, path)
+        let temporary = temporary_path(path);
+        let result =
+            std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
+}
+
+/// A temporary file next to `path`, unique to this process and write, so
+/// two writers (tabs, or two Muddy windows) never share one.
+fn temporary_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("json.{}-{n}.tmp", std::process::id()))
+}
+
+/// Reads `reader` as UTF-8 text, failing if it is longer than `limit`.
+fn read_capped(reader: impl Read, limit: u64) -> std::io::Result<String> {
+    let mut text = String::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(too_big(limit));
+    }
+    Ok(text)
+}
+
+fn too_big(limit: u64) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "map file is larger than the {} MiB limit",
+            limit / (1024 * 1024)
+        ),
+    )
 }
 
 /// The map file for a server: `<dir>/<host>_<port>.json`. Keyed by server,
@@ -1414,8 +1515,14 @@ mod tests {
         assert_eq!(added, 3);
         let square = desktop.room(1).unwrap().position;
         // In the desktop's own layout, east of its Square, in a chain.
-        assert_eq!(desktop.room(3).unwrap().position, square.offset((1, 0, 0)));
-        assert_eq!(desktop.room(4).unwrap().position, square.offset((2, 0, 0)));
+        assert_eq!(
+            desktop.room(3).unwrap().position,
+            square.offset((1, 0, 0)).unwrap()
+        );
+        assert_eq!(
+            desktop.room(4).unwrap().position,
+            square.offset((2, 0, 0)).unwrap()
+        );
         // The learned door and the exit came along; the note filled in.
         assert_eq!(desktop.room(1).unwrap().exits.get("east"), Some(&3));
         assert_eq!(desktop.room(1).unwrap().doors["east"], ["open east"]);
@@ -1564,7 +1671,7 @@ mod tests {
         assert_eq!(map.room(50).unwrap().doors["east"], ["open east"]);
         assert_eq!(
             map.room(51).unwrap().position,
-            map.room(50).unwrap().position.offset((1, 0, 0))
+            map.room(50).unwrap().position.offset((1, 0, 0)).unwrap()
         );
         // Both see everything either one mapped.
         assert_eq!(map.len(), 4);
@@ -1669,7 +1776,12 @@ mod tests {
         });
         map.save(&path).unwrap();
         assert!(!map.is_dirty());
-        assert!(!path.with_extension("json.tmp").exists());
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "temporary file left behind");
 
         let loaded = WorldMap::load(&path).unwrap();
         assert_eq!(loaded.len(), 2);
@@ -1700,5 +1812,213 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("muddy-mapper-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    // --- Corrupt or hostile map files ------------------------------------
+
+    /// A map with room `id` (no exits) at `x`, as a corrupt file could have.
+    fn room_at(map: &mut WorldMap, id: RoomId, x: i32, exits: Value) {
+        map.apply_room_info(&mut Cursor::default(), &haven(id, "R", exits));
+        map.rooms.get_mut(&id).unwrap().position.x = x;
+    }
+
+    #[test]
+    fn positions_at_the_grid_edge_do_not_wrap() {
+        let edge = Position {
+            x: i32::MAX,
+            y: i32::MIN,
+            z: 0,
+        };
+        assert_eq!(edge.offset((1, 0, 0)), None);
+        assert_eq!(edge.offset((0, -1, 0)), None);
+        assert_eq!(edge.back((-1, 0, 0)), None);
+        assert_eq!(edge.back((0, 1, 0)), None);
+        assert_eq!(
+            edge.offset((-1, 1, 1)),
+            Some(Position {
+                x: i32::MAX - 1,
+                y: i32::MIN + 1,
+                z: 1
+            })
+        );
+    }
+
+    #[test]
+    fn live_mapping_next_to_a_room_at_the_edge_does_not_overflow() {
+        let mut map = WorldMap::new();
+        room_at(&mut map, 1, i32::MAX, json!({}));
+        // Room 2 is east of room 1, which is already at the east edge: it
+        // falls back to a new island, west because east is off the grid.
+        map.apply_room_info(
+            &mut Cursor::default(),
+            &haven(2, "Beyond", json!({"west": 1})),
+        );
+        assert_eq!(map.room(2).unwrap().position.x, i32::MAX - 5);
+    }
+
+    #[test]
+    fn merge_skips_incoming_rooms_that_would_land_off_the_grid() {
+        let mut ours = WorldMap::new();
+        room_at(&mut ours, 1, 0, json!({}));
+        let mut theirs = WorldMap::new();
+        room_at(&mut theirs, 10, i32::MIN, json!({}));
+        room_at(&mut theirs, 11, i32::MAX, json!({}));
+        let outcome = ours.merge_report(&theirs);
+        // Shifted clear of room 1: 10 lands at 5; 11 would be off the grid.
+        assert_eq!(
+            outcome,
+            MergeOutcome {
+                added: 1,
+                skipped: vec![11]
+            }
+        );
+        assert_eq!(ours.room(10).unwrap().position.x, 5);
+        assert!(ours.room(11).is_none());
+        assert!(ours.is_dirty());
+    }
+
+    #[test]
+    fn merge_skips_rooms_when_our_map_is_at_the_edge() {
+        let mut ours = WorldMap::new();
+        room_at(&mut ours, 1, i32::MAX, json!({}));
+        ours.dirty = false;
+        let mut theirs = WorldMap::new();
+        room_at(&mut theirs, 2, 0, json!({}));
+        assert_eq!(
+            ours.merge_report(&theirs),
+            MergeOutcome {
+                added: 0,
+                skipped: vec![2]
+            }
+        );
+        assert!(ours.room(2).is_none());
+        assert!(!ours.is_dirty());
+    }
+
+    #[test]
+    fn merge_next_to_a_room_at_the_edge_does_not_overflow() {
+        let mut ours = WorldMap::new();
+        room_at(&mut ours, 1, i32::MAX, json!({"east": 2}));
+        let mut theirs = WorldMap::new();
+        room_at(&mut theirs, 2, 0, json!({"west": 1}));
+        // Both exits put room 2 off the grid, and the island shift too.
+        let outcome = ours.merge_report(&theirs);
+        assert_eq!(outcome.skipped, vec![2]);
+        assert!(ours.room(2).is_none());
+    }
+
+    /// A long chain of new rooms in the worst order for the placement
+    /// passes (each pass can place only one more room). Cubic in the room
+    /// count before merge looked neighbours up instead of scanning every
+    /// room on every pass.
+    #[test]
+    fn merging_a_long_chain_in_the_worst_order_places_every_room() {
+        const N: i64 = 2_000;
+        let mut ours = WorldMap::new();
+        room_at(&mut ours, 5_000, 0, json!({}));
+        let mut theirs = WorldMap::new();
+        for id in 1..=N {
+            let west = if id == N { 5_000 } else { id + 1 };
+            room_at(&mut theirs, id, 0, json!({"west": west}));
+        }
+        assert_eq!(ours.merge(&theirs), N as usize);
+        for id in [1, 2, N / 2, N] {
+            assert_eq!(
+                ours.room(id).unwrap().position.x as i64,
+                N - id + 1,
+                "room {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn map_file_at_the_size_limit_loads_and_over_it_is_refused() {
+        let dir = temp_dir("size-limit");
+        let path = dir.join("s_1.json");
+        let mut map = WorldMap::new();
+        map.apply_room_info(&mut Cursor::default(), &haven(1, "A", json!({})));
+        map.save(&path).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+
+        assert_eq!(WorldMap::load_limited(&path, size).unwrap().len(), 1);
+        let error = WorldMap::load_limited(&path, size - 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("larger than"), "{error}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_map_file_is_refused_without_reading_it() {
+        let dir = temp_dir("oversized");
+        let path = dir.join("s_1.json");
+        // Sparse: takes no real disk space.
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_MAP_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let error = WorldMap::load(&path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("64 MiB"), "{error}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A file that keeps growing while it is read cannot make the read
+    /// unbounded.
+    #[test]
+    fn reading_stops_at_the_limit_even_if_the_file_keeps_growing() {
+        let endless = std::io::repeat(b' ');
+        let error = read_capped(endless, 1024).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(read_capped(&b"{}"[..], 2).unwrap(), "{}");
+    }
+
+    #[test]
+    fn temporary_files_are_unique_per_write() {
+        let path = Path::new("maps/s_1.json");
+        let (a, b) = (temporary_path(path), temporary_path(path));
+        assert_ne!(a, b);
+        let name = a.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("s_1.json."), "{name}");
+        assert!(name.ends_with(".tmp"), "{name}");
+        assert!(name.contains(&std::process::id().to_string()), "{name}");
+    }
+
+    #[test]
+    fn a_failed_write_cleans_up_and_leaves_the_destination_alone() {
+        let dir = temp_dir("failed-write");
+        // A folder where the map file should be: the final rename fails.
+        let path = dir.join("s_1.json");
+        std::fs::create_dir_all(path.join("keep")).unwrap();
+        assert!(WorldMap::new().write_to(&path).is_err());
+        assert!(path.join("keep").is_dir(), "destination untouched");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_writers_never_corrupt_the_map() {
+        let dir = temp_dir("concurrent-write");
+        let path = dir.join("s_1.json");
+        let mut map = WorldMap::new();
+        for id in 1..=200 {
+            map.apply_room_info(&mut Cursor::default(), &haven(id, "R", json!({})));
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        // A rename may lose a race on some systems; the file
+                        // must still never be half-written.
+                        let _ = map.write_to(&path);
+                    }
+                });
+            }
+        });
+        assert_eq!(WorldMap::load(&path).unwrap().len(), 200);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

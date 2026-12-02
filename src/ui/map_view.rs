@@ -298,7 +298,7 @@ impl MapView {
                         let to = to_screen(grid(other.position));
                         // A neighbour that is not where the exit points
                         // (a bent or one-way passage): draw it dimmer.
-                        let straight = other.position == room.position.offset((dx, dy, 0));
+                        let straight = room.position.offset((dx, dy, 0)) == Some(other.position);
                         let color = if straight { EXIT } else { EXIT_UNKNOWN };
                         painter.line_segment([from, to], Stroke::new(1.5_f32, color));
                     }

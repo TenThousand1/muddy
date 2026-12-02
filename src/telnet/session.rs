@@ -225,7 +225,7 @@ impl TelnetSession {
                     }
                     Err(error) => {
                         self.failed = true;
-                        events.push(SessionEvent::Error(error));
+                        events.push(SessionEvent::Error(error.to_string()));
                     }
                 }
             } else {
@@ -713,6 +713,34 @@ mod tests {
         input.extend(b"definitely not zlib");
         let events = s.receive(&input);
         assert!(matches!(events.last(), Some(SessionEvent::Error(_))));
+        assert!(s.receive(b"more").is_empty());
+    }
+
+    /// A small compressed packet that expands past the MCCP output limit
+    /// ends the session instead of being decoded.
+    #[test]
+    fn mccp_decompression_bomb_is_fatal() {
+        use crate::protocols::mccp::MAX_OUTPUT_PER_CALL;
+        let mut s = TelnetSession::default();
+        s.receive(&[IAC, WILL, option::MCCP2]);
+        s.take_output();
+        let mut input = b"before ".to_vec();
+        input.extend(sb(option::MCCP2, &[]));
+        input.extend(miniz_oxide::deflate::compress_to_vec_zlib(
+            &vec![b'x'; MAX_OUTPUT_PER_CALL + 1],
+            9,
+        ));
+        assert!(input.len() < 16 * 1024, "fits in one network read");
+        let events = s.receive(&input);
+        // Text before compression started still arrives; none of the
+        // oversized payload does.
+        assert_eq!(data_of(&events), b"before ");
+        match events.last() {
+            Some(SessionEvent::Error(message)) => {
+                assert!(message.contains("too much compressed data"), "{message}")
+            }
+            other => panic!("expected an error, got {other:?}"),
+        }
         assert!(s.receive(b"more").is_empty());
     }
 

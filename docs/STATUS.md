@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
-**Date:** 2026-12-01
-**Current version:** `v0.5.17` (Phase 5 client features, mapper)
+**Date:** 2026-12-02
+**Current version:** `v0.5.18` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,39 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Robustness against hostile servers and broken sync (`v0.5.18`)
+
+From a security and robustness review; no features added or removed.
+
+- **MCCP output is capped:** at most 4 MiB decompressed per network read
+  and 256 MiB per compressed stream. A server going over (a decompression
+  bomb) is disconnected with "the server sent too much compressed data".
+- **Server output is queued with a bound:** at most 256 events of up to
+  64 KiB (16 MiB). When the GUI falls behind, Muddy stops reading the
+  socket until there is room; output is never dropped or reordered. Each
+  frame handles up to 256 KiB of output and asks for another frame if more
+  is waiting, so a flood cannot freeze the window.
+- **Disconnect works when the server stops reading:** a write the server
+  is not taking no longer blocks Disconnect or closing the tab; lines typed
+  meanwhile are still sent; closing gives up after 2 seconds.
+- **Map files:** files over 64 MiB are refused (reported, left untouched);
+  coordinate arithmetic is checked, so a corrupt file can no longer crash
+  or wrap positions (rooms that would land off the grid are skipped and
+  reported); each write uses its own temporary file; merging many new
+  rooms no longer slows down with the size of the map.
+- **Map sync recovery:** a sync folder left mid-merge, mid-rebase or with
+  another git running pauses sync with the exact command to finish or
+  cancel; a merge conflict (e.g. two computers with one machine name) is
+  explained. Muddy never resets or aborts anything itself. A folder not
+  yet following its remote branch (a GitHub repo made with a README) is
+  linked, and two computers that both saved before their first sync no
+  longer fail with "refusing to merge unrelated histories".
+- **Quitting:** closing a tab no longer waits for its map push; quitting
+  waits for all pushes together, at most 20 seconds in total. Tabs
+  sharing a map push it once.
+- Two Muddy windows syncing the same folder are not supported (documented
+  in `mapper::sync`).
 
 ### Location folders, city directions import (`v0.5.17`)
 
