@@ -14,8 +14,9 @@
 //! that), GMCP (Char.Vitals, Room.Info), MSDP, MSSP and MXP (clickable exits
 //! and items). It logs what the client negotiates.
 //!
-//! Commands: `look`, `colors`, `mxp`, `latin1`, `hit`, `heal`, `long`,
-//! `spam`, `quit`; anything else is echoed.
+//! Commands: `look`, `n`/`s`/`e`/`w`/`u`/`d` (or full names: eight rooms to
+//! map), `colors`, `mxp`, `latin1`, `hit`, `heal`, `long`, `spam`, `quit`;
+//! anything else is echoed.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,6 +129,8 @@ struct Conn {
     agreed: Agreed,
     compressor: Option<Box<CompressorOxide>>,
     hp: i32,
+    /// Room number the player is in.
+    room: u32,
 }
 
 impl Conn {
@@ -337,24 +340,159 @@ impl Conn {
     }
 
     async fn look(&mut self) -> std::io::Result<()> {
+        let room = room(self.room);
+        let exits: Vec<String> = room
+            .exits
+            .iter()
+            .map(|(direction, target)| format!("\"{direction}\":{target}"))
+            .collect();
+        // Haven-style Room.Info: full direction names, terrain as
+        // `environment`.
         self.gmcp(
             "Room.Info",
-            r#"{"num":1,"name":"Town Square","area":"Demo","exits":{"n":2,"e":3}}"#,
+            &format!(
+                r#"{{"num":{},"name":"{}","area":"Demo","environment":"{}","exits":{{{}}}}}"#,
+                room.num,
+                room.name,
+                room.environment,
+                exits.join(",")
+            ),
         )
         .await?;
-        if self.agreed.mxp {
+        let names: Vec<&str> = room.exits.iter().map(|(direction, _)| *direction).collect();
+        if room.num == 1 && self.agreed.mxp {
             // Line 1 is secure: links work there.
             self.text(concat!(
                 "\x1b[1z<RName>Town Square</RName>\n",
                 "\x1b[1zA fountain bubbles. A <send href=\"get &text;|look &text;\" hint=\"Get it|Look at it\">rusty sword</send> lies here.\n",
-                "\x1b[1zExits: <send>north</send> <send>east</send>  (click; right-click the sword)\n",
+                "\x1b[1zExits: <send>north</send> <send>east</send> <send>down</send>  (click; right-click the sword)\n",
+            ))
+            .await
+        } else if self.agreed.mxp {
+            let links: Vec<String> = names.iter().map(|n| format!("<send>{n}</send>")).collect();
+            self.text(&format!(
+                "\x1b[1z<RName>{}</RName>\n{}\n\x1b[1zExits: {}\n",
+                room.name,
+                room.description,
+                links.join(" ")
             ))
             .await
         } else {
-            self.text("\x1b[1;33mTown Square\x1b[0m\nA fountain bubbles. A rusty sword lies here.\nExits: north east\n")
-                .await
+            self.text(&format!(
+                "\x1b[1;33m{}\x1b[0m\n{}\nExits: {}\n",
+                room.name,
+                room.description,
+                names.join(" ")
+            ))
+            .await
         }
     }
+
+    /// Moves through an exit, if there is one that way.
+    async fn walk(&mut self, direction: &str) -> std::io::Result<()> {
+        match room(self.room)
+            .exits
+            .iter()
+            .find(|(name, _)| *name == direction)
+        {
+            Some((_, target)) => {
+                self.room = *target;
+                self.look().await
+            }
+            None => self.text("You can't go that way.\n").await,
+        }
+    }
+}
+
+/// One room of the demo world.
+struct DemoRoom {
+    num: u32,
+    name: &'static str,
+    environment: &'static str,
+    description: &'static str,
+    exits: &'static [(&'static str, u32)],
+}
+
+/// A small walkable area for trying the mapper: two levels, a bent path
+/// (the Old Oak's south exit lands in the Market, not the square south of
+/// it) and terrain of several kinds.
+const WORLD: &[DemoRoom] = &[
+    DemoRoom {
+        num: 1,
+        name: "Town Square",
+        environment: "city",
+        description: "A fountain bubbles. A rusty sword lies here.",
+        exits: &[("north", 2), ("east", 3), ("down", 7)],
+    },
+    DemoRoom {
+        num: 2,
+        name: "North Road",
+        environment: "city",
+        description: "A cobbled road runs north out of town.",
+        exits: &[("north", 4), ("south", 1)],
+    },
+    DemoRoom {
+        num: 3,
+        name: "Market",
+        environment: "city",
+        description: "Empty stalls line the street.",
+        exits: &[("east", 5), ("west", 1)],
+    },
+    DemoRoom {
+        num: 4,
+        name: "Forest Edge",
+        environment: "forest",
+        description: "Tall pines start here.",
+        exits: &[("east", 6), ("south", 2)],
+    },
+    DemoRoom {
+        num: 5,
+        name: "Docks",
+        environment: "shallowwater",
+        description: "Waves slap against the pier.",
+        exits: &[("west", 3)],
+    },
+    DemoRoom {
+        num: 6,
+        name: "Old Oak",
+        environment: "forest",
+        description: "A huge oak. A winding path leads south to the market.",
+        exits: &[("south", 3), ("up", 8), ("west", 4)],
+    },
+    DemoRoom {
+        num: 7,
+        name: "Cellar",
+        environment: "indoors",
+        description: "Damp stone walls.",
+        exits: &[("up", 1)],
+    },
+    DemoRoom {
+        num: 8,
+        name: "Treetop",
+        environment: "air",
+        description: "You can see the whole town from here.",
+        exits: &[("down", 6)],
+    },
+];
+
+fn room(num: u32) -> &'static DemoRoom {
+    WORLD
+        .iter()
+        .find(|room| room.num == num)
+        .unwrap_or(&WORLD[0])
+}
+
+/// Full direction name for a movement command, if it is one.
+fn direction(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "n" | "north" => "north",
+        "s" | "south" => "south",
+        "e" | "east" => "east",
+        "w" | "west" => "west",
+        "u" | "up" => "up",
+        "d" | "down" => "down",
+        _ => return None,
+    })
 }
 
 fn option_name(option: u8) -> String {
@@ -394,6 +532,7 @@ async fn session(socket: Box<dyn Stream>) -> std::io::Result<()> {
         agreed: Agreed::default(),
         compressor: None,
         hp: 100,
+        room: 1,
     };
     conn.send(&[
         IAC, DO, TTYPE, IAC, DO, NAWS, IAC, DO, CHARSET, IAC, WILL, MCCP2, IAC, WILL, GMCP, IAC,
@@ -459,6 +598,9 @@ async fn session(socket: Box<dyn Stream>) -> std::io::Result<()> {
                 return Ok(());
             }
             "look" | "l" => conn.look().await?,
+            walk if direction(walk).is_some() => {
+                conn.walk(direction(walk).unwrap_or_default()).await?
+            }
             "colors" => conn.text(&test_card()).await?,
             "mxp" if conn.agreed.mxp => {
                 conn.text(concat!(

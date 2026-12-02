@@ -6,6 +6,7 @@
 pub mod automation;
 pub mod config;
 pub mod logging;
+pub mod mapper;
 pub mod network;
 pub mod protocols;
 pub mod telnet;

@@ -1,7 +1,9 @@
-//! Connection profiles: a named server plus its own aliases and triggers.
+//! Connection profiles: a named server plus its own aliases, triggers and
+//! screen layout.
 
 use serde::{Deserialize, Serialize};
 
+use super::GameLayout;
 use crate::automation::{Alias, Trigger};
 use crate::terminal::Encoding;
 
@@ -23,6 +25,8 @@ pub struct Profile {
     /// Used in addition to the global aliases/triggers (these come first).
     pub aliases: Vec<Alias>,
     pub triggers: Vec<Trigger>,
+    /// Side-panel tabs, pop-out windows and status bars for this game.
+    pub layout: GameLayout,
 }
 
 impl Default for Profile {
@@ -37,6 +41,7 @@ impl Default for Profile {
             tls_accept_any_certificate: false,
             aliases: Vec::new(),
             triggers: Vec::new(),
+            layout: GameLayout::default(),
         }
     }
 }

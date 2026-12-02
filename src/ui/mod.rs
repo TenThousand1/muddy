@@ -1,11 +1,13 @@
 mod capture_dialog;
+mod map_view;
 mod popout;
 mod session;
 mod settings_window;
+mod side_tabs;
 mod status_panel;
 mod terminal_view;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use capture_dialog::CaptureDialog;
@@ -38,6 +40,8 @@ pub struct MuddyApp {
     panel_view: TerminalView,
     settings_window: SettingsWindow,
     capture_dialog: CaptureDialog,
+    /// One view per capture panel shown in the side panel.
+    side_views: HashMap<String, TerminalView>,
     popouts: Popouts,
     /// Output area size in characters, as last measured.
     window_size: (u16, u16),
@@ -65,6 +69,7 @@ impl MuddyApp {
             panel_view: TerminalView::default(),
             settings_window: SettingsWindow::default(),
             capture_dialog: CaptureDialog::default(),
+            side_views: HashMap::new(),
             popouts: Popouts::default(),
             window_size: (80, 24),
             notice: loaded.warning,
@@ -264,6 +269,13 @@ impl MuddyApp {
         });
         ui.menu_button("View", |ui| {
             let look = &mut self.settings.appearance;
+            // Bars and windows belong to this tab's profile.
+            let profile = self.sessions[self.active].profile.clone();
+            let layout = muddy::config::layout_in(
+                &mut self.settings.profiles,
+                &mut self.settings.quick_connect_layout,
+                profile.as_deref(),
+            );
             ui.add(
                 egui::Slider::new(&mut look.font_size, 8.0..=32.0)
                     .step_by(1.0)
@@ -289,20 +301,20 @@ impl MuddyApp {
                     &mut look.show_status_details,
                     "Status details (GMCP/MSDP/MSSP tree)",
                 );
-                ui.add_enabled_ui(!look.hidden_gauges.is_empty(), |ui| {
+                ui.add_enabled_ui(!layout.hidden_gauges.is_empty(), |ui| {
                     ui.menu_button("Hidden status bars", |ui| {
                         let mut shown = None;
-                        for label in &look.hidden_gauges {
+                        for label in &layout.hidden_gauges {
                             if ui.button(format!("Show {label}")).clicked() {
                                 shown = Some(label.clone());
                             }
                         }
                         if let Some(label) = shown {
-                            look.hidden_gauges.remove(&label);
+                            layout.hidden_gauges.remove(&label);
                         }
                         ui.separator();
                         if ui.button("Show all").clicked() {
-                            look.hidden_gauges.clear();
+                            layout.hidden_gauges.clear();
                         }
                     });
                 });
@@ -310,16 +322,19 @@ impl MuddyApp {
             // Capture panels this session has, plus any already popped out.
             let mut names: BTreeSet<String> =
                 self.sessions[self.active].panels.keys().cloned().collect();
-            names.extend(look.capture_windows.keys().cloned());
+            if !self.sessions[self.active].map.borrow().is_empty() {
+                names.insert(side_tabs::MAP.into());
+            }
+            names.extend(layout.capture_windows.keys().cloned());
             ui.add_enabled_ui(!names.is_empty(), |ui| {
                 ui.menu_button("Capture windows", |ui| {
                     for name in &names {
-                        let mut out = look.is_popped_out(name);
+                        let mut out = layout.is_popped_out(name);
                         if ui
                             .checkbox(&mut out, format!("{name} in its own window"))
                             .changed()
                         {
-                            look.set_popped_out(name, out);
+                            layout.set_popped_out(name, out);
                         }
                     }
                 });
@@ -630,78 +645,246 @@ impl MuddyApp {
         // Popped-out panels live in their own windows, not here.
         let popped_names: BTreeSet<String> = self
             .settings
-            .appearance
+            .layout(session.profile.as_deref())
             .capture_windows
             .iter()
             .filter(|(_, w)| w.open)
             .map(|(name, _)| name.clone())
             .collect();
         let docked = |name: &String| !popped_names.contains(name);
+        let map_docked = !session.map.borrow().is_empty() && !popped_names.contains(side_tabs::MAP);
         if !self.settings.appearance.show_side_panel
-            || (session.data.is_empty() && !session.panels.keys().any(docked))
+            || (session.data.is_empty() && !map_docked && !session.panels.keys().any(docked))
         {
             return None;
         }
         let mut action = None;
-        let look = &mut self.settings.appearance;
+        let look = &self.settings.appearance;
         let side = look.side_panel_position;
         let at_end = look.side_panel_align == PanelAlign::End;
-        let layout = StatusLayout {
-            horizontal: side.is_horizontal(),
-            details: look.show_status_details,
-            // Left/right sides, bottom corner: build from the bottom up.
-            bottom_up: at_end && !side.is_horizontal(),
-        };
-        // Width the bars want side by side, for the right-hand corner of a
-        // top/bottom panel (worked out before the prefs are borrowed).
+        let details = look.show_status_details;
+        // Tabs, bars and windows are this tab's profile's.
+        let look = muddy::config::layout_in(
+            &mut self.settings.profiles,
+            &mut self.settings.quick_connect_layout,
+            session.profile.as_deref(),
+        );
+        // Width the bars want side by side, for top/bottom panels (worked
+        // out before the prefs are borrowed).
         let spacing = ctx.style().spacing.item_spacing.x;
         let natural_width = session.data.natural_width(spacing, &look.hidden_gauges);
+
+        // Tabs that exist now: Status (if the MUD sends data), Map (once a
+        // room is known), then the docked capture panels. Tabs are toggles;
+        // these are the ones on. The map fills its section like a capture
+        // panel does, so it is laid out as one.
+        let mut available: Vec<String> = Vec::new();
+        if !session.data.is_empty() {
+            available.push(side_tabs::STATUS.into());
+        }
+        if map_docked {
+            available.push(side_tabs::MAP.into());
+        }
+        available.extend(session.panels.keys().filter(|name| docked(name)).cloned());
+        let visible = side_tabs::effective(&look.side_tabs, &available);
+        let show_status = visible.iter().any(|tab| tab == side_tabs::STATUS);
+        let captures: Vec<String> = visible
+            .iter()
+            .filter(|tab| *tab != side_tabs::STATUS)
+            .cloned()
+            .collect();
+
         let mut prefs = GaugePrefs {
             colors: &mut look.gauge_colors,
             hidden: &mut look.hidden_gauges,
         };
+        let shown_tabs = &mut look.side_tabs;
         let popped = &mut look.capture_windows;
-        let panel_view = &mut self.panel_view;
+        // One view per capture panel, so a right-click menu opens only once.
+        let views = &mut self.side_views;
+        views.retain(|name, _| captures.contains(name));
+        for name in captures.iter().filter(|name| *name != side_tabs::MAP) {
+            let view = views.entry(name.clone()).or_default();
+            view.palette = self.panel_view.palette.clone();
+            view.font_size = self.panel_view.font_size;
+        }
+        let panels = &session.panels;
+        let data = &session.data;
+        // Released before any Map tab action runs (that borrows it again).
+        let map_ref = session.map.borrow();
+        let map = &*map_ref;
+        let here = session.cursor.room();
+        let recorder = session.recorder.as_ref();
+        let map_view = &mut session.map_view;
+        // A Map tab button press, carried out once the panel is drawn.
+        let mut map_action = None;
+
         let contents = |ui: &mut egui::Ui| {
-            let mut tabs = |ui: &mut egui::Ui, session: &mut Session| {
+            let mut tabs = |ui: &mut egui::Ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if !session.data.is_empty() {
-                        ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
+                    for tab in &available {
+                        let on = visible.contains(tab);
+                        let response = ui
+                            .selectable_label(on, tab)
+                            .on_hover_text("Click to show or hide. Several can show at once.");
+                        if response.clicked() {
+                            side_tabs::toggle(shown_tabs, tab, &available);
+                        }
+                        if tab != side_tabs::STATUS {
+                            response.context_menu(|ui| {
+                                if ui.button(format!("Pop out {tab}")).clicked() {
+                                    popped.entry(tab.clone()).or_default().open = true;
+                                    ui.close();
+                                }
+                            });
+                        }
                     }
-                    for name in session.panels.keys().filter(|name| docked(name)) {
-                        ui.selectable_value(&mut session.side_tab, name.clone(), name);
-                    }
-                    let on_capture =
-                        session.panels.contains_key(&session.side_tab) && docked(&session.side_tab);
-                    if on_capture
+                    // With one capture panel showing, a button for it.
+                    if let [only] = captures.as_slice()
                         && ui
                             .small_button("Pop out")
-                            .on_hover_text("Open this panel in its own window")
+                            .on_hover_text(format!("Open {only} in its own window"))
                             .clicked()
                     {
-                        popped.entry(session.side_tab.clone()).or_default().open = true;
-                        session.side_tab = "Status".into();
+                        popped.entry(only.clone()).or_default().open = true;
                     }
                 });
             };
-            let mut body = |ui: &mut egui::Ui, session: &mut Session| {
-                if let Some(panel) = session
-                    .panels
-                    .get(&session.side_tab)
-                    .filter(|_| docked(&session.side_tab))
-                {
-                    action = panel_view.show(ui, panel, &Highlights::default()).action;
-                } else {
-                    session.data.show(ui, &mut prefs, layout);
+            let mut status = |ui: &mut egui::Ui, horizontal: bool, bottom_up: bool| -> f32 {
+                let layout = StatusLayout {
+                    horizontal,
+                    details,
+                    bottom_up,
+                };
+                data.show(ui, &mut prefs, layout)
+            };
+            let mut capture = |ui: &mut egui::Ui, name: &String| {
+                if name == side_tabs::MAP {
+                    if let Some(chosen) = map_view.show(ui, map, here, recorder) {
+                        map_action = Some(chosen);
+                    }
+                } else if let (Some(panel), Some(view)) = (panels.get(name), views.get_mut(name)) {
+                    let output = view.show(ui, panel, &Highlights::default());
+                    if output.action.is_some() {
+                        action = output.action;
+                    }
                 }
             };
-            if layout.bottom_up {
-                // Added in reverse: the body lands at the bottom, the tabs
-                // above it, so it still reads tabs-then-body. The body goes
-                // first, so it must not take the whole height (a capture
-                // panel or the details tree would): it gets what is left
-                // after room for the tab row, measured last frame since the
-                // tabs can wrap onto several rows.
+
+            if !captures.is_empty() {
+                // Status and/or capture panels together: every section gets
+                // an explicit size, since a capture panel fills whatever
+                // room it is given. In a bottom (or right) corner the status
+                // goes last, so the bars sit in the corner.
+                tabs(ui);
+                ui.separator();
+                let sections = captures.len() + usize::from(show_status);
+                if side.is_horizontal() {
+                    // Top/bottom edge: sections side by side.
+                    let height = ui.available_height();
+                    let total = ui.available_width();
+                    let gap = 6.0 + 2.0 * spacing;
+                    let status_width = if show_status {
+                        natural_width.clamp(300.0_f32.min(total * 0.5), total * 0.5)
+                    } else {
+                        0.0
+                    };
+                    let each = ((total - status_width - gap * (sections - 1) as f32)
+                        / captures.len() as f32)
+                        .max(0.0);
+                    ui.horizontal_top(|ui| {
+                        if show_status && !at_end {
+                            fixed_block(ui, egui::vec2(status_width, height), |ui| {
+                                status(ui, true, false)
+                            });
+                            ui.separator();
+                        }
+                        for (index, name) in captures.iter().enumerate() {
+                            if index > 0 {
+                                ui.separator();
+                            }
+                            fixed_block(ui, egui::vec2(each, height), |ui| capture(ui, name));
+                        }
+                        if show_status && at_end {
+                            ui.separator();
+                            let width = ui.available_width();
+                            fixed_block(ui, egui::vec2(width, height), |ui| {
+                                status(ui, true, false)
+                            });
+                        }
+                    });
+                } else {
+                    // Left/right side: sections stacked. The status block
+                    // gets the height it wants (measured last frame), at
+                    // most half; capture panels share the rest.
+                    let total = ui.available_height();
+                    let width = ui.available_width();
+                    let gap = 6.0 + 2.0 * ui.spacing().item_spacing.y;
+                    let status_id = ui.id().with("status_block_height");
+                    let wanted = ui
+                        .data(|d| d.get_temp::<f32>(status_id))
+                        .unwrap_or(total * 0.3);
+                    let status_height = if show_status {
+                        wanted.clamp(0.0, total * 0.5)
+                    } else {
+                        0.0
+                    };
+                    let each = ((total - status_height - gap * (sections - 1) as f32)
+                        / captures.len() as f32)
+                        .max(0.0);
+                    let mut measured = None;
+                    if show_status && !at_end {
+                        measured = Some(fixed_block(ui, egui::vec2(width, status_height), |ui| {
+                            status(ui, false, false)
+                        }));
+                        ui.separator();
+                    }
+                    for (index, name) in captures.iter().enumerate() {
+                        if index > 0 {
+                            ui.separator();
+                        }
+                        fixed_block(ui, egui::vec2(width, each), |ui| capture(ui, name));
+                    }
+                    if show_status && at_end {
+                        ui.separator();
+                        let left = ui.available_height().max(0.0);
+                        measured = Some(fixed_block(ui, egui::vec2(width, left), |ui| {
+                            status(ui, false, false)
+                        }));
+                    }
+                    if let Some(measured) = measured
+                        && (measured - wanted).abs() > 0.5
+                    {
+                        ui.data_mut(|d| d.insert_temp(status_id, measured));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else if side.is_horizontal() || !at_end {
+                if at_end {
+                    // Top/bottom edge, right corner: park a block on the right.
+                    let available = ui.available_width();
+                    let width = natural_width.clamp(300.0_f32.min(available), available);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space((available - width - spacing).max(0.0));
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            tabs(ui);
+                            ui.separator();
+                            status(ui, true, false);
+                        });
+                    });
+                } else {
+                    tabs(ui);
+                    ui.separator();
+                    status(ui, side.is_horizontal(), false);
+                }
+            } else {
+                // Status only, left/right side, bottom corner: built from the
+                // bottom up so the bars hug the corner, and added in reverse
+                // so it still reads tabs-then-status. The status goes first,
+                // so it must not take the whole height (the details tree
+                // would): it gets what is left after room for the tab row,
+                // measured last frame since the tabs can wrap.
                 let tabs_id = ui.id().with("side_tabs_height");
                 let tabs_height = ui
                     .data(|d| d.get_temp::<f32>(tabs_id))
@@ -716,33 +899,16 @@ impl MuddyApp {
                         egui::Layout::bottom_up(egui::Align::Min),
                         |ui| {
                             ui.set_max_height(body_height);
-                            body(ui, session);
+                            status(ui, false, true);
                         },
                     );
                     ui.separator();
-                    let tabs_rect = ui.scope(|ui| tabs(ui, session)).response.rect;
+                    let tabs_rect = ui.scope(|ui| tabs(ui)).response.rect;
                     if (tabs_rect.height() - tabs_height).abs() > 0.5 {
                         ui.data_mut(|d| d.insert_temp(tabs_id, tabs_rect.height()));
                         ui.ctx().request_repaint();
                     }
                 });
-            } else if at_end {
-                // Top/bottom edge, right corner: park a block on the right.
-                let available = ui.available_width();
-                let width = natural_width.clamp(300.0_f32.min(available), available);
-                ui.horizontal_top(|ui| {
-                    ui.add_space((available - width - spacing).max(0.0));
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        tabs(ui, session);
-                        ui.separator();
-                        body(ui, session);
-                    });
-                });
-            } else {
-                tabs(ui, session);
-                ui.separator();
-                body(ui, session);
             }
         };
         // Each side gets its own id so it remembers its own size.
@@ -772,8 +938,23 @@ impl MuddyApp {
                     .show(ctx, contents);
             }
         }
+        drop(map_ref);
+        if let Some(chosen) = map_action {
+            self.sessions[self.active].map_action(chosen, &self.settings);
+        }
         action
     }
+}
+
+/// Runs `add` in a block of exactly `size` at the cursor, so content that
+/// fills whatever room it is given (a capture panel, a scrolling tree)
+/// stays inside its share of the side panel.
+fn fixed_block<R>(ui: &mut egui::Ui, size: egui::Vec2, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_max_size(size);
+        add(ui)
+    })
+    .inner
 }
 
 /// Puts the text cursor at `chars` in a text edit (after recalling history).
@@ -906,13 +1087,40 @@ impl eframe::App for MuddyApp {
             self.link_action(action);
         }
 
-        // Capture panels popped out into their own windows.
+        // Capture panels (and the map) popped out into their own windows.
+        // Only this tab's profile's windows show.
+        let session = &mut self.sessions[self.active];
+        let windows = &mut muddy::config::layout_in(
+            &mut self.settings.profiles,
+            &mut self.settings.quick_connect_layout,
+            session.profile.as_deref(),
+        )
+        .capture_windows;
+        let map_ref = session.map.borrow();
+        let (map_view, map, here, recorder) = (
+            &mut session.map_view,
+            &*map_ref,
+            session.cursor.room(),
+            session.recorder.as_ref(),
+        );
+        let mut map_action = None;
+        let mut map_body = |ui: &mut egui::Ui| {
+            if let Some(chosen) = map_view.show(ui, map, here, recorder) {
+                map_action = Some(chosen);
+            }
+        };
         let popout_action = self.popouts.show(
             ctx,
-            &mut self.settings.appearance.capture_windows,
-            &self.sessions[self.active].panels,
+            windows,
+            &session.panels,
             &self.panel_view,
+            &mut map_body,
         );
+        // Released before the action runs (that borrows the map again).
+        drop(map_ref);
+        if let Some(chosen) = map_action {
+            self.sessions[self.active].map_action(chosen, &self.settings);
+        }
         if let Some(action) = popout_action {
             self.link_action(action);
         }
@@ -920,7 +1128,10 @@ impl eframe::App for MuddyApp {
         self.capture_dialog
             .show(ctx, &mut self.settings, profile.as_deref());
 
-        let save_now = self.settings_window.show(ctx, &mut self.settings);
+        let profile = self.sessions[self.active].profile.clone();
+        let save_now = self
+            .settings_window
+            .show(ctx, &mut self.settings, profile.as_deref());
         self.sync_settings();
         if save_now {
             let ok = self.save_settings();

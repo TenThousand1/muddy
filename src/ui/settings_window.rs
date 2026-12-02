@@ -63,7 +63,13 @@ impl SettingsWindow {
     }
 
     /// Returns true when the Save button was clicked this frame.
-    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) -> bool {
+    /// `profile` is the active tab's profile, whose status bars are shown.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        profile: Option<&str>,
+    ) -> bool {
         let mut open = self.open;
         let mut save = false;
         egui::Window::new("Settings")
@@ -108,7 +114,7 @@ impl SettingsWindow {
                     Tab::Profiles => self.profiles(ui, settings),
                     Tab::Aliases => self.aliases(ui, settings),
                     Tab::Triggers => self.triggers(ui, settings),
-                    Tab::General => general(ui, settings),
+                    Tab::General => general(ui, settings, profile),
                 }
             });
         self.open = open;
@@ -390,7 +396,7 @@ impl SettingsWindow {
     }
 }
 
-fn general(ui: &mut egui::Ui, settings: &mut Settings) {
+fn general(ui: &mut egui::Ui, settings: &mut Settings, profile: Option<&str>) {
     egui::Grid::new("general_settings")
         .num_columns(2)
         .spacing([12.0, 8.0])
@@ -408,6 +414,11 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.end_row();
 
             let look = &mut settings.appearance;
+            let layout = muddy::config::layout_in(
+                &mut settings.profiles,
+                &mut settings.quick_connect_layout,
+                profile,
+            );
             ui.label("Font size");
             ui.add(egui::Slider::new(&mut look.font_size, 8.0..=32.0).step_by(1.0));
             ui.end_row();
@@ -473,13 +484,14 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
                 "Show the GMCP/MSDP/MSSP tree under the bars",
             );
             ui.end_row();
-            ui.label("Hidden status bars");
+            ui.label("Hidden status bars")
+                .on_hover_text("For the profile of the tab you are on");
             ui.horizontal_wrapped(|ui| {
-                if look.hidden_gauges.is_empty() {
+                if layout.hidden_gauges.is_empty() {
                     ui.weak("None. Click a bar to hide it.");
                 }
                 let mut shown = None;
-                for label in &look.hidden_gauges {
+                for label in &layout.hidden_gauges {
                     if ui
                         .button(format!("Show {label}"))
                         .clicked()
@@ -488,21 +500,22 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
                     }
                 }
                 if let Some(label) = shown {
-                    look.hidden_gauges.remove(&label);
+                    layout.hidden_gauges.remove(&label);
                 }
             });
             ui.end_row();
-            ui.label("Status bar colors");
+            ui.label("Status bar colors")
+                .on_hover_text("For the profile of the tab you are on");
             ui.horizontal(|ui| {
                 ui.weak("Click a bar to change it.");
                 if ui
                     .add_enabled(
-                        !look.gauge_colors.is_empty(),
+                        !layout.gauge_colors.is_empty(),
                         egui::Button::new("Reset all"),
                     )
                     .clicked()
                 {
-                    look.gauge_colors.clear();
+                    layout.gauge_colors.clear();
                 }
             });
             ui.end_row();

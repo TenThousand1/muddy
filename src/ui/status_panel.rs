@@ -84,7 +84,12 @@ impl MudData {
 
     /// `prefs` holds the user's bar colors and hidden bars (edited from each
     /// bar's menu). See [`StatusLayout`] for the rest.
-    pub fn show(&self, ui: &mut egui::Ui, prefs: &mut GaugePrefs, layout: StatusLayout) {
+    ///
+    /// Returns the height the contents want (top-down layouts): the bars
+    /// plus the whole details tree, even when the tree had to scroll. The
+    /// side panel uses it to size the status block next to chat panels.
+    pub fn show(&self, ui: &mut egui::Ui, prefs: &mut GaugePrefs, layout: StatusLayout) -> f32 {
+        let start = ui.cursor().min.y;
         let gauges = self.visible_gauges(prefs.hidden);
         if gauges.is_empty() && !layout.details {
             ui.weak(if prefs.hidden.is_empty() {
@@ -92,7 +97,7 @@ impl MudData {
             } else {
                 "All status bars are hidden (View menu to show them)."
             });
-            return;
+            return ui.cursor().min.y - start;
         }
         if layout.bottom_up {
             // The caller's layout is bottom-up, so whatever is added first
@@ -107,7 +112,7 @@ impl MudData {
             for (label, current, max) in gauges.iter().rev() {
                 gauge_bar(ui, label, *current, *max, prefs, None);
             }
-            return;
+            return 0.0;
         }
         if layout.horizontal {
             ui.horizontal_wrapped(|ui| {
@@ -120,12 +125,14 @@ impl MudData {
                 gauge_bar(ui, label, *current, *max, prefs, None);
             }
         }
-        if layout.details {
-            if !gauges.is_empty() {
-                ui.separator();
-            }
-            self.details(ui);
+        if !layout.details {
+            return ui.cursor().min.y - start;
         }
+        if !gauges.is_empty() {
+            ui.separator();
+        }
+        let above_tree = ui.cursor().min.y - start;
+        above_tree + self.details(ui)
     }
 
     /// [`Self::gauges`] minus the ones the user hid.
@@ -135,15 +142,18 @@ impl MudData {
         gauges
     }
 
-    /// The browsable GMCP/MSDP/MSSP tree, only as tall as it needs to be.
-    fn details(&self, ui: &mut egui::Ui) {
+    /// The browsable GMCP/MSDP/MSSP tree, only as tall as it needs to be
+    /// (and scrolling past that). Returns the tree's full height.
+    fn details(&self, ui: &mut egui::Ui) -> f32 {
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for (key, value) in &self.entries {
                     show_value(ui, key, value, key);
                 }
-            });
+            })
+            .content_size
+            .y
     }
 
     /// Width the bars want when laid side by side, for parking the block in

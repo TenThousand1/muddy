@@ -1,0 +1,590 @@
+//! The Map side tab: draws the rooms of one level of the session's map,
+//! centred on the player. Drag to pan, scroll to zoom, hover for details.
+
+use eframe::egui;
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+
+use muddy::mapper::{Location, Position, Room, RoomId, RouteRecorder, WorldMap, direction_offset};
+
+/// Grid square size in points at zoom 1.
+const CELL: f32 = 26.0;
+const MIN_ZOOM: f32 = 0.3;
+const MAX_ZOOM: f32 = 3.0;
+/// The current room's outline: the client's highlight orange.
+const CURRENT: Color32 = Color32::from_rgb(255, 140, 0);
+const EXIT: Color32 = Color32::from_rgb(150, 150, 150);
+/// An exit to a room not visited yet.
+const EXIT_UNKNOWN: Color32 = Color32::from_rgb(90, 90, 90);
+const NOTE: Color32 = Color32::from_rgb(240, 210, 60);
+const RECORDING: Color32 = Color32::from_rgb(220, 50, 50);
+
+/// A button press on the Map tab, carried out by the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapAction {
+    StartRecording,
+    /// Save the route being recorded under this name.
+    SaveRecording(String),
+    CancelRecording,
+    /// Send a saved location's commands.
+    Go(String),
+    Delete(String),
+    /// Walk to the clicked room by the shortest known way.
+    WalkTo(RoomId),
+    /// Replace the route called `original` with an edited one.
+    Edit {
+        original: String,
+        location: Location,
+    },
+}
+
+/// A saved route open in the editor.
+#[derive(Debug, Clone)]
+struct RouteEdit {
+    /// The route's name when the editor opened.
+    original: String,
+    name: String,
+    /// One command per line.
+    commands: String,
+}
+
+impl RouteEdit {
+    fn commands(&self) -> Vec<String> {
+        self.commands
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// Pan, zoom and follow state of the map tab.
+#[derive(Debug, Clone)]
+pub struct MapView {
+    /// Grid position at the centre of the view.
+    center: Vec2,
+    /// Level shown when not following the player.
+    level: i32,
+    zoom: f32,
+    /// Keep the player's room in the centre.
+    follow: bool,
+    /// Name typed for the route being recorded.
+    route_name: String,
+    /// The saved route being edited, if the editor is open.
+    editing: Option<RouteEdit>,
+}
+
+impl Default for MapView {
+    fn default() -> Self {
+        Self {
+            center: Vec2::ZERO,
+            level: 0,
+            zoom: 1.0,
+            follow: true,
+            route_name: String::new(),
+            editing: None,
+        }
+    }
+}
+
+impl MapView {
+    /// Draws the tab. `here` is this tab's character's room (the map may be
+    /// shared with an alt's tab); `recorder` the route being recorded.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        map: &WorldMap,
+        here: Option<RoomId>,
+        recorder: Option<&RouteRecorder>,
+    ) -> Option<MapAction> {
+        if map.is_empty() {
+            ui.weak(
+                "No rooms yet. The map fills in as you walk, on MUDs that send GMCP Room.Info.",
+            );
+            return None;
+        }
+        let mut action = None;
+        let current = here.and_then(|id| map.room(id));
+        if self.follow
+            && let Some(room) = current
+        {
+            self.center = grid(room.position);
+            self.level = room.position.z;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.follow, "Follow")
+                .on_hover_text("Keep your room in the middle")
+                .clicked()
+            {
+                self.follow = !self.follow;
+            }
+            if ui.small_button("-").on_hover_text("Zoom out").clicked() {
+                self.zoom = (self.zoom / 1.25).max(MIN_ZOOM);
+            }
+            if ui.small_button("+").on_hover_text("Zoom in").clicked() {
+                self.zoom = (self.zoom * 1.25).min(MAX_ZOOM);
+            }
+            if !self.follow {
+                if ui
+                    .small_button("Up")
+                    .on_hover_text("Show the level above")
+                    .clicked()
+                {
+                    self.level += 1;
+                }
+                if ui
+                    .small_button("Down")
+                    .on_hover_text("Show the level below")
+                    .clicked()
+                {
+                    self.level -= 1;
+                }
+            }
+            if self.level != 0 {
+                ui.label(format!("Level {}", self.level));
+            }
+            ui.weak(format!("{} rooms", map.len()));
+        });
+        if let Some(room) = current {
+            ui.label(egui::RichText::new(&room.name).strong())
+                .on_hover_text(format!("Room {} in {}", room.id, room.area));
+        }
+        if let Some(chosen) = self.locations_row(ui, map, recorder) {
+            action = Some(chosen);
+        }
+        if let Some(chosen) = self.route_editor(ui.ctx(), map) {
+            action = Some(chosen);
+        }
+
+        let size = ui.available_size().max(Vec2::splat(40.0));
+        let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
+        let rect = response.rect;
+        painter.rect_filled(rect, 2.0, Color32::from_rgb(16, 16, 18));
+        let cell = CELL * self.zoom;
+
+        if response.dragged() {
+            let delta = response.drag_delta() / cell;
+            // Screen y points down, grid y points north.
+            self.center -= Vec2::new(delta.x, -delta.y);
+            self.follow = false;
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+            }
+        }
+
+        let to_screen = |position: Vec2| -> Pos2 {
+            rect.center() + Vec2::new(position.x - self.center.x, self.center.y - position.y) * cell
+        };
+        let level: Vec<&Room> = map
+            .rooms()
+            .filter(|room| room.position.z == self.level)
+            .filter(|room| rect.expand(cell).contains(to_screen(grid(room.position))))
+            .collect();
+
+        // Exits first, so the rooms are drawn over the line ends.
+        for room in &level {
+            let from = to_screen(grid(room.position));
+            for (direction, target) in &room.exits {
+                let Some((dx, dy, dz)) = direction_offset(direction) else {
+                    continue;
+                };
+                if dz != 0 {
+                    continue;
+                }
+                let step = Vec2::new(dx as f32, -(dy as f32));
+                match map.room(*target) {
+                    Some(other) if other.position.z == self.level => {
+                        let to = to_screen(grid(other.position));
+                        // A neighbour that is not where the exit points
+                        // (a bent or one-way passage): draw it dimmer.
+                        let straight = other.position == room.position.offset((dx, dy, 0));
+                        let color = if straight { EXIT } else { EXIT_UNKNOWN };
+                        painter.line_segment([from, to], Stroke::new(1.5_f32, color));
+                    }
+                    Some(_) => {
+                        painter.line_segment(
+                            [from, from + step * cell * 0.5],
+                            Stroke::new(1.5_f32, EXIT),
+                        );
+                    }
+                    None => {
+                        painter.line_segment(
+                            [from, from + step * cell * 0.45],
+                            Stroke::new(1.0_f32, EXIT_UNKNOWN),
+                        );
+                    }
+                }
+            }
+        }
+
+        let half = cell * 0.3;
+        let mut hovered = Vec::new();
+        let pointer = response.hover_pos();
+        for room in &level {
+            let middle = to_screen(grid(room.position));
+            let square = Rect::from_center_size(middle, Vec2::splat(half * 2.0));
+            let [r, g, b] = terrain_color(&room.environment);
+            painter.rect_filled(square, 2.0, Color32::from_rgb(r, g, b));
+            let is_current = current.is_some_and(|c| c.id == room.id);
+            let outline = if is_current {
+                Stroke::new(2.5_f32, CURRENT)
+            } else {
+                Stroke::new(1.0_f32, Color32::from_rgb(30, 30, 30))
+            };
+            painter.rect_stroke(square, 2.0, outline, StrokeKind::Outside);
+
+            // Up and down exits: small triangles in the right-hand corners.
+            let marker = half * 0.45;
+            for (direction, up) in [("up", true), ("down", false)] {
+                if room.exits.contains_key(direction) {
+                    let tip = if up {
+                        square.right_top() + Vec2::new(-marker, marker * 0.2)
+                    } else {
+                        square.right_bottom() + Vec2::new(-marker, -marker * 0.2)
+                    };
+                    let base = if up { marker } else { -marker };
+                    painter.add(Shape::convex_polygon(
+                        vec![
+                            tip,
+                            tip + Vec2::new(-marker * 0.6, base),
+                            tip + Vec2::new(marker * 0.6, base),
+                        ],
+                        Color32::WHITE,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            // Exits that are not compass directions (in, out, portal).
+            if room.exits.keys().any(|d| direction_offset(d).is_none()) {
+                painter.circle_filled(
+                    square.left_top() + Vec2::splat(marker * 0.6),
+                    marker * 0.35,
+                    Color32::WHITE,
+                );
+            }
+            if !room.note.is_empty() {
+                painter.circle_filled(
+                    square.left_bottom() + Vec2::new(marker * 0.6, -marker * 0.6),
+                    marker * 0.4,
+                    NOTE,
+                );
+            }
+            if pointer.is_some_and(|p| square.expand(2.0).contains(p)) {
+                hovered.push(*room);
+            }
+        }
+
+        // Click a room to walk there (a drag to pan is not a click).
+        if response.clicked()
+            && let Some(room) = hovered.first()
+            && current.is_none_or(|c| c.id != room.id)
+        {
+            action = Some(MapAction::WalkTo(room.id));
+        }
+        if !hovered.is_empty() {
+            response.on_hover_ui_at_pointer(|ui| {
+                for (index, room) in hovered.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    room_details(ui, room);
+                    if index == 0
+                        && let Some(hint) = walk_hint(map, current.map(|c| c.id), room.id)
+                    {
+                        ui.weak(hint);
+                    }
+                }
+            });
+        }
+        action
+    }
+
+    /// The window for editing a saved route's name and commands.
+    fn route_editor(&mut self, ctx: &egui::Context, map: &WorldMap) -> Option<MapAction> {
+        let edit = self.editing.as_mut()?;
+        // The route was deleted meanwhile (or the session changed).
+        let Some(saved) = map.location(&edit.original) else {
+            self.editing = None;
+            return None;
+        };
+        let mut action = None;
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("Edit location")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut edit.name);
+                });
+                ui.label("Commands, one per line, sent in order:");
+                ui.add(
+                    egui::TextEdit::multiline(&mut edit.commands)
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("recall\nsouth\nunlock gate\nopen south\nsouth"),
+                );
+                let commands = edit.commands();
+                let problem = if edit.name.trim().is_empty() {
+                    Some("Needs a name")
+                } else if commands.is_empty() {
+                    Some("Needs at least one command")
+                } else if map.location_name_taken(&edit.name, &edit.original) {
+                    Some("Another location already has that name")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    ui.weak(problem);
+                }
+                if !commands
+                    .first()
+                    .is_some_and(|c| c.to_lowercase().starts_with("recall"))
+                {
+                    ui.weak("Tip: starting with recall lets Go work from anywhere.");
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(problem.is_none(), egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        action = Some(MapAction::Edit {
+                            original: edit.original.clone(),
+                            location: Location {
+                                name: edit.name.trim().to_string(),
+                                from: saved.from,
+                                to: saved.to,
+                                commands,
+                            },
+                        });
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = true;
+                    }
+                });
+            });
+        if done || !open {
+            self.editing = None;
+        }
+        action
+    }
+
+    /// Record / save a route, or pick a saved location.
+    fn locations_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        map: &WorldMap,
+        recorder: Option<&RouteRecorder>,
+    ) -> Option<MapAction> {
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| match recorder {
+            Some(recorder) => {
+                let commands = recorder.commands();
+                ui.colored_label(RECORDING, "REC")
+                    .on_hover_text("Recording the commands you send");
+                let sent = if commands.is_empty() {
+                    "None yet".to_string()
+                } else {
+                    commands.join(", ")
+                };
+                ui.label(format!("{} commands", commands.len()))
+                    .on_hover_text(sent);
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.route_name)
+                        .hint_text("Name, e.g. Haven Lake")
+                        .desired_width(140.0),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ready = !self.route_name.trim().is_empty() && !commands.is_empty();
+                let save = ui
+                    .add_enabled(ready, egui::Button::new("Save"))
+                    .on_hover_text("Save as a location you can walk again")
+                    .on_disabled_hover_text("Needs a name and at least one command")
+                    .clicked();
+                if save || (enter && ready) {
+                    action = Some(MapAction::SaveRecording(std::mem::take(
+                        &mut self.route_name,
+                    )));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.route_name.clear();
+                    action = Some(MapAction::CancelRecording);
+                }
+            }
+            None => {
+                if ui
+                    .button("Record route")
+                    .on_hover_text(
+                        "Keep the commands you send from now on (walking, unlock, open...) \
+                         and save them as a location to walk again. Starting with recall \
+                         makes a route that works from anywhere.",
+                    )
+                    .clicked()
+                {
+                    action = Some(MapAction::StartRecording);
+                }
+                let locations = map.locations();
+                if !locations.is_empty() {
+                    ui.menu_button(format!("Locations ({})", locations.len()), |ui| {
+                        for location in locations {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Go")
+                                    .on_hover_text(location.commands.join(", "))
+                                    .clicked()
+                                {
+                                    action = Some(MapAction::Go(location.name.clone()));
+                                    ui.close();
+                                }
+                                ui.label(&location.name);
+                                ui.menu_button("...", |ui| {
+                                    if ui.button("Edit").clicked() {
+                                        self.editing = Some(RouteEdit {
+                                            original: location.name.clone(),
+                                            name: location.name.clone(),
+                                            commands: location.commands.join("\n"),
+                                        });
+                                        ui.close();
+                                    }
+                                    if ui.button(format!("Delete {}", location.name)).clicked() {
+                                        action = Some(MapAction::Delete(location.name.clone()));
+                                        ui.close();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
+            }
+        });
+        action
+    }
+}
+
+fn grid(position: Position) -> Vec2 {
+    Vec2::new(position.x as f32, position.y as f32)
+}
+
+fn room_details(ui: &mut egui::Ui, room: &Room) {
+    ui.label(egui::RichText::new(&room.name).strong());
+    let mut facts = vec![format!("Room {}", room.id)];
+    if !room.area.is_empty() {
+        facts.push(room.area.clone());
+    }
+    if !room.environment.is_empty() {
+        facts.push(room.environment.clone());
+    }
+    ui.weak(facts.join(", "));
+    if !room.exits.is_empty() {
+        let exits: Vec<&str> = room.exits.keys().map(String::as_str).collect();
+        ui.label(format!("Exits: {}", exits.join(", ")));
+    }
+    for (direction, commands) in &room.doors {
+        ui.label(format!("Door {direction}: {}", commands.join(", ")));
+    }
+    if !room.note.is_empty() {
+        ui.label(format!("Note: {}", room.note));
+    }
+}
+
+/// What a click on `room` would do, for the tooltip.
+fn walk_hint(map: &WorldMap, here: Option<RoomId>, room: RoomId) -> Option<String> {
+    let here = here?;
+    if here == room {
+        return None;
+    }
+    Some(match map.path(here, room) {
+        Some(steps) => format!("Click to walk here ({} steps)", steps.len()),
+        None => "No known way here yet".to_string(),
+    })
+}
+
+/// Fill color for a terrain name. Matches by contained words, so names
+/// from other MUDs (`deep water`, `jungle`, `road`) get sensible colors.
+pub fn terrain_color(environment: &str) -> [u8; 3] {
+    let name = environment.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["underwater"]) {
+        [25, 45, 120]
+    } else if has(&["shallow"]) {
+        [90, 160, 220]
+    } else if has(&["water", "river", "lake", "ocean", "sea"]) {
+        [50, 110, 200]
+    } else if has(&["forest", "wood", "jungle"]) {
+        [40, 130, 50]
+    } else if has(&["swamp", "marsh"]) {
+        [85, 105, 60]
+    } else if has(&["field", "plain", "grass"]) {
+        [110, 170, 70]
+    } else if has(&["hill"]) {
+        [150, 110, 60]
+    } else if has(&["mountain"]) {
+        [165, 165, 165]
+    } else if has(&["desert", "sand", "beach"]) {
+        [210, 185, 90]
+    } else if has(&["air", "sky"]) {
+        [120, 200, 220]
+    } else if has(&["lava", "fire"]) {
+        [200, 60, 30]
+    } else if has(&["tundra", "ice", "snow", "cold"]) {
+        [225, 235, 240]
+    } else if has(&["node"]) {
+        [190, 70, 190]
+    } else if has(&["city", "road", "street", "town"]) {
+        [115, 115, 125]
+    } else if has(&["indoor", "inside", "building"]) {
+        [150, 130, 110]
+    } else {
+        [90, 90, 95]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terrain_color;
+
+    #[test]
+    fn haven_terrains_have_their_own_colors() {
+        // Every name HavenMUD sends, except "unknown", gets a distinct color.
+        let names = [
+            "indoors",
+            "city",
+            "field",
+            "forest",
+            "hills",
+            "mountain",
+            "shallowwater",
+            "water",
+            "air",
+            "desert",
+            "underwater",
+            "lava",
+            "tundra",
+            "node",
+        ];
+        let mut colors: Vec<[u8; 3]> = names.iter().map(|n| terrain_color(n)).collect();
+        let fallback = terrain_color("unknown");
+        assert!(!colors.contains(&fallback));
+        colors.sort();
+        colors.dedup();
+        assert_eq!(colors.len(), names.len());
+    }
+
+    #[test]
+    fn other_muds_names_match_by_word() {
+        assert_eq!(terrain_color("Deep Water"), terrain_color("water"));
+        assert_eq!(terrain_color("jungle"), terrain_color("forest"));
+        assert_eq!(terrain_color("road"), terrain_color("city"));
+        assert_eq!(terrain_color("shallowwater"), terrain_color("shallow"));
+        assert_ne!(terrain_color("underwater"), terrain_color("water"));
+    }
+}

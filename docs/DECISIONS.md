@@ -395,6 +395,51 @@ anonymity (use a VPN; a SOCKS5 proxy option could be added later).
 
 ---
 
+## D23. The mapper builds its own grid from GMCP `Room.Info`
+
+**Date:** 2026-12-01
+
+**Decision:** `src/mapper/` stores rooms by the server's room number and
+lays them out itself: a new room goes one grid step from the previous room
+in the direction of the exit taken. Exits are only ever added. Maps are
+JSON, one file per `host:port`, saved on a delay and on disconnect/close.
+Saved routes ("Locations") live in the same file and store the commands
+the player actually sent, not a computed path.
+
+**Why:** Servers like HavenMUD send room numbers and exits but no
+coordinates, so the client has to place rooms. Merging exits works around
+servers leaving closed doors out. Recording the real commands keeps door
+handling (`unlock`, `open`) exact without the mapper having to know each
+MUD's door syntax. JSON via `serde_json` (already a dependency) keeps the
+file readable and needs no database.
+
+**Cost:** MUDs with overlapping or non-Euclidean areas will put two rooms
+on one square; the map panel has to cope (offset or flag them). A huge map
+is rewritten whole on each save; fine for thousands of rooms, revisit if
+someone maps hundreds of thousands.
+
+---
+
+## D24. Game layout belongs to the profile, the look stays global
+
+**Date:** 2026-12-01
+
+**Decision:** `GameLayout` (side tabs, pop-out windows, hidden bars, bar
+colors) lives in each `Profile`, with `quick_connect_layout` for sessions
+without one. Font, palette, panel side/corner, input layout and scrollback
+stay in `[appearance]`. Settings from v0.5.10 migrate the shared layout to
+every profile with a server.
+
+**Why:** Status bars, channels and windows are specific to one game: a
+Chat window or a `BLOODPOOL` color from HavenMUD means nothing on another
+MUD. How text looks is the player's taste and should not change per game.
+
+**Cost:** Switching tabs between profiles closes one profile's pop-out
+windows and opens the other's. A layout cannot be copied between profiles
+yet.
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.

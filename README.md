@@ -36,6 +36,18 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
 - Capture panels (e.g. Chat) can pop out into their own window, for a
   second monitor; they remember their place, can stay on top, and count
   unread lines
+- Side-panel tabs are toggles: Status, Map and capture panels can show
+  stacked at once
+- Automatic mapper (`src/mapper/`) from GMCP `Room.Info`: a Map tab that
+  lays rooms out as you walk (terrain colors, up/down levels, your room
+  outlined), pops out to its own window, and walks to any clicked room by
+  the shortest known way, replaying door commands it learned. Repeated
+  directions alternate spellings so servers' spam guards never trip. One
+  map per server, shared by tabs on it (alts)
+- Locations: record the commands of a walk (doors included), save it by
+  name, edit it, and walk it again with one click
+- Side tabs, pop-out windows and status bars are saved per profile, so
+  another MUD starts clean
 - Scrollback search (Ctrl+F) and per-session log files
 - Command input with Enter-to-send; typing always goes to the command line
 - Unit, fragmentation, pipeline and mock-server integration tests

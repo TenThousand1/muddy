@@ -1,9 +1,12 @@
 //! One tab: a connection with its terminal, history, automation, log and
 //! capture panels. Contains no drawing code.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::mpsc;
@@ -11,6 +14,9 @@ use tokio::sync::mpsc;
 use muddy::automation::{AliasSet, History, RateLimiter, TriggerSet, expand_input};
 use muddy::config::{Profile, Settings};
 use muddy::logging::SessionLog;
+use muddy::mapper::{Cursor, REPEAT_LIMIT, RouteRecorder, WorldMap, vary_repeats};
+
+use super::map_view::{MapAction, MapView};
 use muddy::network::{self, ConnectionHandle, NetworkEvent};
 use muddy::telnet::{SessionEvent, TelnetConfig};
 use muddy::terminal::{Color, Encoding, Line, SearchMatch, Span, Terminal};
@@ -21,6 +27,9 @@ use super::status_panel::MudData;
 const PANEL_LINES: usize = 2000;
 /// Capture panel that receives GMCP `Comm.Channel.Text`.
 pub const CHANNELS_PANEL: &str = "Channels";
+/// A changed map is written this long after its first unsaved change, so
+/// walking around does not rewrite the file on every step.
+const MAP_SAVE_DELAY: Duration = Duration::from_secs(30);
 
 /// A copy of a captured line with `[TAG] ` in front, in the dim cyan the
 /// client uses for its own notes, so the channel shows at a glance.
@@ -130,7 +139,20 @@ pub struct Session {
     pub terminal: Terminal,
     pub data: MudData,
     pub panels: BTreeMap<String, Terminal>,
-    pub side_tab: String,
+    /// Rooms seen on this server, from GMCP `Room.Info`; shared with other
+    /// tabs on the same server.
+    pub map: SharedMap,
+    /// Where this tab's character is on `map` (another tab may share it).
+    pub cursor: Cursor,
+    /// Where `map` is saved; `None` if it must not be (no config directory,
+    /// or the file there could not be read and must not be overwritten).
+    map_path: Option<PathBuf>,
+    /// When the map first changed since it was last saved.
+    map_changed_at: Option<Instant>,
+    /// A route being recorded for the Locations list.
+    pub recorder: Option<RouteRecorder>,
+    /// This tab's map pan/zoom/follow and route editor state.
+    pub map_view: MapView,
     connection: Option<ConnectionHandle>,
     events: Option<mpsc::UnboundedReceiver<NetworkEvent>>,
     pub state: ConnectionState,
@@ -163,7 +185,12 @@ impl Session {
             terminal: Terminal::default(),
             data: MudData::default(),
             panels: BTreeMap::new(),
-            side_tab: "Status".into(),
+            map: Rc::new(RefCell::new(WorldMap::new())),
+            cursor: Cursor::default(),
+            map_path: None,
+            map_changed_at: None,
+            recorder: None,
+            map_view: MapView::default(),
             connection: None,
             events: None,
             state: ConnectionState::Disconnected,
@@ -256,6 +283,7 @@ impl Session {
             None => format!("{host}:{port}"),
         };
         self.rebuild_automation(settings);
+        self.open_map(&host, port);
         let profile = self.profile(settings).cloned();
         let encoding = profile
             .as_ref()
@@ -310,6 +338,74 @@ impl Session {
         self.status = "Disconnected by user".into();
         self.terminal.system("[Disconnected by user]");
         self.write_log("# disconnected by user");
+        self.cursor.clear();
+        self.save_map();
+    }
+
+    /// Opens the map for `host:port`, saving the previous server's map
+    /// first if the tab is switching servers. A tab already on that server
+    /// (an alt) shares its map, so both add to one map and neither
+    /// overwrites the other's rooms when saving.
+    fn open_map(&mut self, host: &str, port: u16) {
+        self.cursor.clear();
+        let Some(dir) = muddy::config::maps_dir() else {
+            self.save_map();
+            self.map_path = None;
+            return;
+        };
+        let path = muddy::mapper::map_path(&dir, host, port);
+        if self.map_path.as_ref() == Some(&path) {
+            return;
+        }
+        self.save_map();
+        self.map_changed_at = None;
+        if let Some(shared) = open_map_for(&path) {
+            let rooms = shared.borrow().len();
+            self.terminal.system(&format!(
+                "[Map: shared with another tab on this server, {rooms} rooms known]"
+            ));
+            self.map = shared;
+            self.map_path = Some(path);
+            return;
+        }
+        match WorldMap::load(&path) {
+            Ok(map) => {
+                if !map.is_empty() {
+                    self.terminal
+                        .system(&format!("[Map: {} rooms known for this server]", map.len()));
+                }
+                self.map = Rc::new(RefCell::new(map));
+                remember_open_map(&path, &self.map);
+                self.map_path = Some(path);
+            }
+            Err(error) => {
+                // Keep the unreadable file as it is; map this session in
+                // memory only.
+                self.terminal.system(&format!(
+                    "[Map file {} could not be read ({error}); this session's map will not be saved]",
+                    path.display()
+                ));
+                self.map = Rc::new(RefCell::new(WorldMap::new()));
+                self.map_path = None;
+            }
+        }
+    }
+
+    /// Writes the map if it changed.
+    fn save_map(&mut self) {
+        self.map_changed_at = None;
+        let Some(path) = self.map_path.clone() else {
+            return;
+        };
+        if !self.map.borrow().is_dirty() {
+            return;
+        }
+        if let Err(error) = self.map.borrow_mut().save(&path) {
+            self.terminal.system(&format!(
+                "[Map could not be saved to {}: {error}]",
+                path.display()
+            ));
+        }
     }
 
     pub fn start_log(&mut self) {
@@ -383,10 +479,181 @@ impl Session {
         match expand_input(input, &self.aliases, &settings.input.command_separator) {
             Ok(commands) => {
                 for command in commands {
-                    self.send_raw(&command, echo);
+                    self.send_player(&command, echo);
                 }
             }
             Err(error) => self.terminal.system(&format!("[Not sent: {error}]")),
+        }
+    }
+
+    /// Sends one command on the player's behalf (typed, clicked, or from a
+    /// map route): recorded into a route being recorded and shown to the
+    /// mapper for door learning. Trigger replies do not come through here.
+    fn send_player(&mut self, command: &str, echo: bool) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.push(command);
+        }
+        self.cursor.note_command(command);
+        self.send_raw(command, echo);
+    }
+
+    /// Sends a walk or saved route in one go. Repeated directions are sent
+    /// in alternating spellings so the server's spam guard (same line many
+    /// times in a row means a forced quit) never trips; a route that would
+    /// still repeat a line [`REPEAT_LIMIT`] times is not sent at all.
+    /// Returns whether it was sent.
+    fn send_route(&mut self, what: &str, commands: &[String], settings: &Settings) -> bool {
+        let (commands, longest) = vary_repeats(commands);
+        if longest >= REPEAT_LIMIT {
+            self.terminal.system(&format!(
+                "[Not sent: {what} repeats the same command {longest} times in a row, \
+                 and the server may disconnect you for that. Edit the route to break it up]"
+            ));
+            return false;
+        }
+        let echo = settings.input.echo_commands;
+        for command in &commands {
+            self.send_player(command, echo);
+        }
+        true
+    }
+
+    /// Starts the map's save countdown if it has unsaved changes.
+    fn map_touched(&mut self) {
+        if self.map.borrow().is_dirty() && self.map_changed_at.is_none() {
+            self.map_changed_at = Some(Instant::now());
+        }
+    }
+
+    /// Carries out a button press from the Map tab.
+    pub fn map_action(&mut self, action: MapAction, settings: &Settings) {
+        match action {
+            MapAction::StartRecording => {
+                let from = self.cursor.room();
+                self.recorder = Some(RouteRecorder::start(from));
+                self.terminal.system(
+                    "[Recording a route: the commands you send are kept until you save it on the Map tab]",
+                );
+            }
+            MapAction::SaveRecording(name) => {
+                let Some(recorder) = self.recorder.take() else {
+                    return;
+                };
+                if name.trim().is_empty() || recorder.commands().is_empty() {
+                    // Nothing lost: keep recording.
+                    self.recorder = Some(recorder);
+                    self.terminal
+                        .system("[A location needs a name and at least one command]");
+                    return;
+                }
+                let to = self.cursor.room();
+                let location = recorder.finish(&name, to);
+                let summary = format!(
+                    "[Saved location {}: {} commands]",
+                    location.name,
+                    location.commands.len()
+                );
+                if self.map.borrow_mut().save_location(location) {
+                    self.map_touched();
+                    self.terminal.system(&summary);
+                }
+                self.focus_command = true;
+            }
+            MapAction::CancelRecording => {
+                if self.recorder.take().is_some() {
+                    self.terminal.system("[Route recording cancelled]");
+                }
+                self.focus_command = true;
+            }
+            MapAction::Go(name) => {
+                let Some(location) = self.map.borrow().location(&name).cloned() else {
+                    return;
+                };
+                if !self.is_connected() {
+                    self.terminal.system("[Not connected]");
+                    return;
+                }
+                // A route that starts with `recall` works from anywhere;
+                // otherwise it must start where it was recorded.
+                let starts_with_recall = location
+                    .commands
+                    .first()
+                    .is_some_and(|c| c.to_lowercase().starts_with("recall"));
+                let here = self.cursor.room();
+                if let Some(from) = location.from
+                    && here != Some(from)
+                    && !starts_with_recall
+                {
+                    let start = self
+                        .map
+                        .borrow()
+                        .room(from)
+                        .map(|room| format!("{} (room {from})", room.name))
+                        .unwrap_or_else(|| format!("room {from}"));
+                    self.terminal.system(&format!(
+                        "[Not sent: {} starts in {start}. Go there first, or record it again starting with recall]",
+                        location.name
+                    ));
+                    return;
+                }
+                self.send_route(&location.name, &location.commands, settings);
+                self.focus_command = true;
+            }
+            MapAction::Delete(name) => {
+                if self.map.borrow_mut().remove_location(&name) {
+                    self.map_touched();
+                    self.terminal.system(&format!("[Deleted location {name}]"));
+                }
+            }
+            MapAction::WalkTo(target) => {
+                if !self.is_connected() {
+                    self.terminal.system("[Not connected]");
+                    return;
+                }
+                let Some(here) = self.cursor.room() else {
+                    self.terminal
+                        .system("[Not sure where you are yet: type look, then click again]");
+                    return;
+                };
+                let (name, commands, steps) = {
+                    let map = self.map.borrow();
+                    let name = map
+                        .room(target)
+                        .map_or_else(|| format!("room {target}"), |room| room.name.clone());
+                    let steps = map.path(here, target).map(|steps| steps.len());
+                    (name, map.walk_commands(here, target), steps)
+                };
+                match commands {
+                    Some(commands) if commands.is_empty() => {}
+                    Some(commands) => {
+                        let steps = steps.unwrap_or(commands.len());
+                        if self.send_route(&name, &commands, settings) {
+                            self.terminal
+                                .system(&format!("[Walking to {name}: {steps} steps]"));
+                        }
+                    }
+                    None => self.terminal.system(&format!(
+                        "[No known way to {name} yet: the map only walks through rooms you have been in]"
+                    )),
+                }
+                self.focus_command = true;
+            }
+            MapAction::Edit { original, location } => {
+                let summary = format!(
+                    "[Updated location {}: {} commands]",
+                    location.name,
+                    location.commands.len()
+                );
+                if self.map.borrow_mut().update_location(&original, location) {
+                    self.map_touched();
+                    self.terminal.system(&summary);
+                } else {
+                    self.terminal.system(&format!(
+                        "[Location {original} not changed: the name is taken or the route is empty]"
+                    ));
+                }
+                self.focus_command = true;
+            }
         }
     }
 
@@ -435,6 +702,8 @@ impl Session {
                     self.write_log(&format!("# disconnected: {reason}"));
                     self.connection = None;
                     self.events = None;
+                    self.cursor.clear();
+                    self.save_map();
                 }
                 NetworkEvent::Data(bytes) => self.terminal.feed(&bytes),
                 NetworkEvent::Prompt => self.terminal.prompt(),
@@ -448,6 +717,12 @@ impl Session {
             if let Some(connection) = &self.connection {
                 let _ = connection.send_line(reply);
             }
+        }
+        if self
+            .map_changed_at
+            .is_some_and(|since| since.elapsed() >= MAP_SAVE_DELAY)
+        {
+            self.save_map();
         }
         any
     }
@@ -545,6 +820,12 @@ impl Session {
                     panel.feed(text.as_bytes());
                     panel.feed(b"\r\n");
                 }
+                if message.package.eq_ignore_ascii_case("Room.Info") {
+                    self.map
+                        .borrow_mut()
+                        .apply_room_info(&mut self.cursor, &message.data);
+                    self.map_touched();
+                }
                 self.data.set_gmcp(&message.package, message.data);
             }
             SessionEvent::Msdp(variables) => {
@@ -564,6 +845,37 @@ impl Session {
 
     pub fn set_encoding(&mut self, encoding: Encoding) {
         self.terminal.set_encoding(encoding);
+    }
+}
+
+/// One server's map, shared by every tab connected to that server.
+pub type SharedMap = Rc<RefCell<WorldMap>>;
+
+thread_local! {
+    /// Maps open in some tab, by file. Weak, so a map is let go once no tab
+    /// uses it. The UI runs on one thread, so a thread-local is enough.
+    static OPEN_MAPS: RefCell<HashMap<PathBuf, Weak<RefCell<WorldMap>>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The map another tab already has open for this file, if any.
+fn open_map_for(path: &Path) -> Option<SharedMap> {
+    OPEN_MAPS.with_borrow_mut(|maps| {
+        maps.retain(|_, map| map.strong_count() > 0);
+        maps.get(path).and_then(Weak::upgrade)
+    })
+}
+
+fn remember_open_map(path: &Path, map: &SharedMap) {
+    OPEN_MAPS.with_borrow_mut(|maps| {
+        maps.insert(path.to_path_buf(), Rc::downgrade(map));
+    });
+}
+
+/// Closing a tab or quitting saves the map.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.save_map();
     }
 }
 

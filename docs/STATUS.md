@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.0` (Phase 5 client features)
+**Current version:** `v0.5.11` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,135 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Side tabs (`v0.5.11`)
+
+- Side-panel tabs are toggles: Status, Map and capture panels can show
+  at once, stacked (left/right) or side by side (top/bottom), each in a
+  fixed share of the panel. The last visible tab cannot be switched off.
+  Right-click a tab (or the Pop out button) to pop it out.
+
+### Game layout per profile (`v0.5.11`)
+
+- Side-panel tabs, pop-out windows (Chat, Map: open, place, size, on top),
+  hidden status bars and bar colors moved from `[appearance]` into each
+  profile (`[profiles.layout]`), so connecting to another MUD starts
+  clean. Sessions without a profile use `quick_connect_layout`. Font,
+  palette, panel side/corner, input layout and scrollback stay global.
+- Old settings migrate on load: the shared layout goes to every profile
+  with a server and no layout of its own; quick connect and server-less
+  profiles start clean. The old fields are dropped on the next save.
+- The View menu and Settings > General edit the layout of the profile of
+  the tab you are on.
+- Each tab has its own map view (zoom, pan, follow, route name, route
+  editor) instead of one shared by every tab. Map data was already per
+  server.
+
+- **Alts share one map:** tabs connected to the same server share one map
+  in memory (`SharedMap`, found through a per-thread registry of open
+  maps), so both characters add rooms, doors and Locations to it and a
+  save never drops the other tab's rooms. Where each character stands, and
+  its pending door commands, live in a per-tab `mapper::Cursor`; the map
+  view shows that tab's character. The output says when a tab joins a map
+  another tab has open.
+
+Validation: migration test built from a real v0.5.10 settings file; all
+tests pass; clippy and rustfmt clean.
+
+### Mapper, step 1: map store and saved routes (`v0.5.11`)
+
+- New library module `src/mapper/`: every GMCP `Room.Info` is stored by
+  room number with name, area, terrain (`environment` or `terrain`) and
+  exits. Short directions (`n`, `se`, `u`) are normalized; numbers may
+  arrive as strings (IRE/Aardwolf style as well as HavenMUD).
+- **Layout as we walk:** a new room is placed one grid step from the room
+  we came from, in the exit's direction (`up`/`down` change level). If
+  that exit is unknown (closed door), the new room's exit back is used;
+  after recall or a portal, a known neighbour; otherwise a new island east
+  of the rest. Known rooms never move.
+- **Exits are merged, never dropped:** servers leave closed doors out of
+  `exits`, so a door seen open once stays on the map.
+- **Locations** (data only so far): a named route with the exact commands
+  sent (`unlock gate`, `open south`, `south`), plus its start and end room.
+  `RouteRecorder` collects commands; same-name routes replace each other.
+- One JSON file per server, `<config>/maps/<host>_<port>.json` (keyed by
+  server, not profile, because room numbers belong to the server). Written
+  30 s after the first unsaved change, on disconnect, and when the tab
+  closes or the app quits; through a temporary file. An unreadable map
+  file is left untouched and that session maps in memory only.
+- On connect, the output says how many rooms are already known.
+
+Validation: 14 new unit tests (placement, merging, teleports, short
+directions, routes, save/load, corrupt and newer files); all tests pass;
+clippy and rustfmt clean.
+
+### Mapper, step 3: the Map side tab (`v0.5.11`)
+
+- A **Map** tab joins Status and the capture panels in the side panel once
+  a room is known; it toggles and stacks like the others (not poppable yet).
+- Draws the player's level: rooms as squares colored by terrain (all of
+  HavenMUD's terrain names have their own color; other MUDs' names match
+  by word, e.g. `jungle` as forest), exit lines, stubs for exits to rooms
+  not visited yet, dimmer lines for bent paths. Up/down exits show as
+  small triangles, other exits (`in`, portals) as a dot, notes as a yellow
+  dot. The player's room has the orange outline.
+- **Follow** keeps the player in the middle; dragging pans (and stops
+  following), scrolling or `-`/`+` zooms, double-click follows again.
+  While not following, `Up`/`Down` change the level shown.
+- Hover a room for its name, number, area, terrain, exits and note; rooms
+  sharing a square are all listed.
+- `examples/demo_server.rs` now has eight rooms to walk (`n`, `e`, `d`...):
+  two extra levels, a bent path and several terrains, sent as Haven-style
+  `Room.Info`.
+
+- **Locations from the Map tab:** `Record route` keeps every command the
+  player sends (after aliases; trigger replies are not recorded) until
+  `Save` with a name (Enter works) or `Cancel`. `Locations (n)` lists
+  saved routes: `Go` sends the commands (hover shows them), `...` >
+  Delete removes one. `Go` refuses to start away from the route's
+  starting room unless the route begins with `recall`.
+
+- **Edit a location:** `...` > Edit opens a window with the name and the
+  commands one per line. Renaming onto another location's name is refused
+  (`WorldMap::update_location`), so an edit never overwrites a different
+  route; start and end rooms are kept.
+- **Pop the map out:** right-click the Map tab > Pop out, the `Pop out`
+  button when it is the only panel showing, or View > Capture windows.
+  It uses the same saved window place, size and always-on-top as capture
+  windows (`appearance.capture_windows["Map"]`), and shares its view
+  (zoom, follow, recording) with the docked tab.
+
+### Mapper, step 4: click to walk, learned doors (`v0.5.11`)
+
+- **Click a room** on the map to walk there by the shortest way over
+  rooms already visited (breadth-first search, `WorldMap::path`; exits in
+  name order, so a map always gives the same path). The tooltip says how
+  many steps, or that there is no known way yet. Unvisited rooms are
+  never walked through. Double-click no longer re-centres (it would also
+  have walked); use the Follow button.
+- **Doors are learned while walking:** `open`, `unlock` and `pick`
+  commands (and abbreviations like `op n`, `unl gate`) sent before a move
+  are stored on the exit taken, and replayed before that step on later
+  walks. A door command naming another direction waits for that step, so
+  a burst like `open north;north;open east;east` is split correctly.
+  Recall or a portal drops pending door commands.
+- When a server left a closed door out of the previous room's exits, the
+  exit is learned from the new room's way back.
+- Room tooltips list learned doors.
+- **Spam guard:** ROM-family servers force `quit` after the same input
+  line 25 times in a row (HavenMUD exempts movement; stock ROM does not).
+  Walks and Locations send a repeated direction in alternating spellings
+  (`north`, `n`, `north`...), which resets the server's count, and refuse
+  a route that would still repeat one line `REPEAT_LIMIT` (20) times.
+
+Validation: 6 new mapper tests (paths, unreachable rooms, door learning,
+bursts, teleports, command words); all tests pass; clippy and rustfmt
+clean. Not yet tried in the running app.
+
+Not yet: editing notes; editing or forgetting a learned door.
+
+Validation: 2 new tests for terrain colors; all tests pass; clippy and
+rustfmt clean. Not yet looked at in the running app.
 
 ### Word menu, chat capture, pop-out windows (`v0.5.10`)
 

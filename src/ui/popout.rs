@@ -1,5 +1,6 @@
-//! Capture panels in their own OS windows ("pop out"), so channel chat can
-//! sit on a second monitor and nothing is missed during combat spam.
+//! Capture panels and the map in their own OS windows ("pop out"), so
+//! channel chat or the map can sit on a second monitor and nothing is
+//! missed during combat spam.
 //!
 //! Each popped-out panel is an egui viewport. The window shows the active
 //! session's panel of that name, remembers its place and size in settings,
@@ -12,6 +13,7 @@ use eframe::egui;
 use muddy::config::PopoutWindow;
 use muddy::terminal::Terminal;
 
+use super::side_tabs::MAP;
 use super::terminal_view::{Highlights, LinkAction, TerminalView};
 
 #[derive(Default)]
@@ -42,13 +44,15 @@ fn title(name: &str, unread: u64) -> String {
 impl Popouts {
     /// Draws every popped-out window. `windows` is the saved list (edited
     /// here: place, size, always-on-top, and closing when docked back);
-    /// `panels` are the active session's capture panels.
+    /// `panels` are the active session's capture panels. The window named
+    /// [`MAP`] is drawn by `map` instead of from a panel.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         windows: &mut BTreeMap<String, PopoutWindow>,
         panels: &BTreeMap<String, Terminal>,
         template: &TerminalView,
+        map: &mut dyn FnMut(&mut egui::Ui),
     ) -> Option<LinkAction> {
         let mut action = None;
         // Forget per-window state for docked windows, so reopening one
@@ -119,6 +123,10 @@ impl Popouts {
                         }
                     });
                 });
+                if name == MAP {
+                    egui::CentralPanel::default().show(ctx, |ui| map(ui));
+                    return;
+                }
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                     ctx,
                     |ui| match panel {

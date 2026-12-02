@@ -48,24 +48,55 @@ pub struct Appearance {
     /// The command line spans only the output column, not under the panel.
     pub input_under_output: bool,
     pub scrollback_lines: usize,
+    /// Read only, from settings written before the game layout moved into
+    /// profiles (v0.5.10 and earlier); see [`Settings::migrate_layout`].
+    #[serde(rename = "hidden_gauges", skip_serializing)]
+    pub old_hidden_gauges: Option<BTreeSet<String>>,
+    #[serde(rename = "side_tabs", skip_serializing)]
+    pub old_side_tabs: Option<BTreeSet<String>>,
+    #[serde(rename = "gauge_colors", skip_serializing)]
+    pub old_gauge_colors: Option<BTreeMap<String, [u8; 3]>>,
+    #[serde(rename = "capture_windows", skip_serializing)]
+    pub old_capture_windows: Option<BTreeMap<String, PopoutWindow>>,
+}
+
+/// How one game's screen is set up: which side-panel tabs show, which
+/// panels have their own window, and the status bars. Kept per profile, so
+/// another MUD starts clean (its bars and channels are different anyway).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameLayout {
+    /// Side-panel tabs switched on (`Status`, `Map`, `Chat`, ...); several
+    /// can show at once, stacked.
+    pub side_tabs: BTreeSet<String>,
     /// Status bars the user hid, by label (e.g. `QUINTESSENCE`).
     pub hidden_gauges: BTreeSet<String>,
     /// Status bar colors chosen by the user, keyed by the bar's label
     /// (e.g. `HP`, `MANA`) as `[r, g, b]`. Bars not listed use defaults.
-    /// Kept last: TOML tables must follow plain values.
     pub gauge_colors: BTreeMap<String, [u8; 3]>,
-    /// Capture panels that have had their own window, by panel name. Kept
-    /// after docking back so a window reopens where it was.
+    /// Panels (capture panels, the map) that have had their own window, by
+    /// name. Kept after docking back so a window reopens where it was.
     pub capture_windows: BTreeMap<String, PopoutWindow>,
 }
 
-impl Appearance {
-    /// Whether this capture panel is currently in its own window.
+impl Default for GameLayout {
+    fn default() -> Self {
+        Self {
+            side_tabs: BTreeSet::from(["Status".to_string()]),
+            hidden_gauges: BTreeSet::new(),
+            gauge_colors: BTreeMap::new(),
+            capture_windows: BTreeMap::new(),
+        }
+    }
+}
+
+impl GameLayout {
+    /// Whether this panel is currently in its own window.
     pub fn is_popped_out(&self, panel: &str) -> bool {
         self.capture_windows.get(panel).is_some_and(|w| w.open)
     }
 
-    /// Opens or docks a capture panel's window, keeping its saved place.
+    /// Opens or docks a panel's window, keeping its saved place.
     pub fn set_popped_out(&mut self, panel: &str, open: bool) {
         if open {
             self.capture_windows
@@ -75,6 +106,20 @@ impl Appearance {
         } else if let Some(window) = self.capture_windows.get_mut(panel) {
             window.open = false;
         }
+    }
+}
+
+/// The layout for a session using `profile` (by name), or `fallback` for a
+/// session without one (or whose profile was deleted). Takes the fields
+/// separately so callers can borrow other settings at the same time.
+pub fn layout_in<'a>(
+    profiles: &'a mut [Profile],
+    fallback: &'a mut GameLayout,
+    profile: Option<&str>,
+) -> &'a mut GameLayout {
+    match profile.and_then(|name| profiles.iter_mut().find(|p| p.name == name)) {
+        Some(profile) => &mut profile.layout,
+        None => fallback,
     }
 }
 
@@ -116,9 +161,10 @@ impl Default for Appearance {
             input_matches_font: true,
             input_under_output: false,
             scrollback_lines: crate::terminal::DEFAULT_SCROLLBACK,
-            hidden_gauges: BTreeSet::new(),
-            gauge_colors: BTreeMap::new(),
-            capture_windows: BTreeMap::new(),
+            old_hidden_gauges: None,
+            old_side_tabs: None,
+            old_gauge_colors: None,
+            old_capture_windows: None,
         }
     }
 }
@@ -216,6 +262,9 @@ pub struct Settings {
     /// Apply to every session.
     pub aliases: Vec<Alias>,
     pub triggers: Vec<Trigger>,
+    /// Layout for sessions without a profile (quick connect). Each profile
+    /// has its own.
+    pub quick_connect_layout: GameLayout,
 }
 
 impl Default for Settings {
@@ -227,6 +276,7 @@ impl Default for Settings {
             profiles: vec![Profile::new("Demo server", "localhost", 4000)],
             aliases: Vec::new(),
             triggers: Vec::new(),
+            quick_connect_layout: GameLayout::default(),
         }
     }
 }
@@ -258,11 +308,14 @@ impl Settings {
                 };
             }
         };
-        match toml::from_str(&text) {
-            Ok(settings) => Loaded {
-                settings,
-                warning: None,
-            },
+        match toml::from_str::<Settings>(&text) {
+            Ok(mut settings) => {
+                settings.migrate_layout();
+                Loaded {
+                    settings,
+                    warning: None,
+                }
+            }
             Err(error) => {
                 let backup = dir.join(format!("{SETTINGS_FILE}.broken"));
                 let moved = std::fs::rename(&path, &backup).is_ok();
@@ -291,6 +344,46 @@ impl Settings {
         std::fs::rename(&temporary, dir.join(SETTINGS_FILE))
     }
 
+    /// The game layout for a session using `profile`.
+    pub fn layout(&self, profile: Option<&str>) -> &GameLayout {
+        match profile.and_then(|name| self.profiles.iter().find(|p| p.name == name)) {
+            Some(profile) => &profile.layout,
+            None => &self.quick_connect_layout,
+        }
+    }
+
+    pub fn layout_mut(&mut self, profile: Option<&str>) -> &mut GameLayout {
+        layout_in(&mut self.profiles, &mut self.quick_connect_layout, profile)
+    }
+
+    /// Settings from before the game layout was per profile kept it in
+    /// `[appearance]`, shared by every MUD. That layout was set up for the
+    /// MUDs the user already had profiles for, so it goes to each profile
+    /// with a server that has no layout of its own yet; quick connect and
+    /// new profiles start clean. The old fields are dropped on next save.
+    pub fn migrate_layout(&mut self) {
+        let look = &mut self.appearance;
+        if look.old_side_tabs.is_none()
+            && look.old_hidden_gauges.is_none()
+            && look.old_gauge_colors.is_none()
+            && look.old_capture_windows.is_none()
+        {
+            return;
+        }
+        let defaults = GameLayout::default();
+        let old = GameLayout {
+            side_tabs: look.old_side_tabs.take().unwrap_or(defaults.side_tabs),
+            hidden_gauges: look.old_hidden_gauges.take().unwrap_or_default(),
+            gauge_colors: look.old_gauge_colors.take().unwrap_or_default(),
+            capture_windows: look.old_capture_windows.take().unwrap_or_default(),
+        };
+        for profile in &mut self.profiles {
+            if !profile.host.trim().is_empty() && profile.layout == GameLayout::default() {
+                profile.layout = old.clone();
+            }
+        }
+    }
+
     pub fn load() -> Loaded {
         match config_dir() {
             Some(dir) => Self::load_from(&dir),
@@ -310,7 +403,7 @@ impl Settings {
     }
 }
 
-/// The directory holding `settings.toml` and `logs/`.
+/// The directory holding `settings.toml`, `logs/` and `maps/`.
 pub fn config_dir() -> Option<PathBuf> {
     let env = |name: &str| {
         std::env::var_os(name)
@@ -332,6 +425,11 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Where session logs are written.
 pub fn logs_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("logs"))
+}
+
+/// Where the mapper keeps one map file per server.
+pub fn maps_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("maps"))
 }
 
 #[cfg(test)]
@@ -358,10 +456,13 @@ mod tests {
         settings.appearance.side_panel_align = PanelAlign::End;
         settings.appearance.show_status_details = false;
         settings
-            .appearance
+            .quick_connect_layout
             .hidden_gauges
             .insert("QUINTESSENCE".into());
-        settings.appearance.capture_windows.insert(
+        let mut profile = Profile::new("Aardwolf", "aardmud.org", 23);
+        let layout = &mut profile.layout;
+        layout.side_tabs.insert("Chat".into());
+        layout.capture_windows.insert(
             "Chat".into(),
             PopoutWindow {
                 open: true,
@@ -370,15 +471,12 @@ mod tests {
                 always_on_top: true,
             },
         );
-        settings
-            .appearance
+        layout
             .capture_windows
             .insert("Tells".into(), PopoutWindow::default());
-        settings
-            .appearance
+        layout
             .gauge_colors
             .insert("BLOODPOOL".into(), [150, 20, 30]);
-        let mut profile = Profile::new("Aardwolf", "aardmud.org", 23);
         profile.aliases.push(Alias {
             pattern: "k".into(),
             expansion: "kill $*".into(),
@@ -425,8 +523,70 @@ mod tests {
     }
 
     #[test]
+    fn old_shared_layout_moves_into_profiles() {
+        let dir = temp_dir("migrate");
+        // Written by v0.5.10: the layout lived in [appearance].
+        std::fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"
+[appearance]
+font_size = 22.0
+side_tabs = ["Chat", "Map", "Status"]
+hidden_gauges = ["WILLPOWER"]
+
+[appearance.gauge_colors]
+BLOODPOOL = [140, 20, 50]
+
+[appearance.capture_windows.Chat]
+open = true
+size = [800.0, 1000.0]
+
+[[profiles]]
+name = "Haven"
+host = "havenmud.net"
+port = 2000
+
+[[profiles]]
+name = "New profile"
+host = ""
+"#,
+        )
+        .unwrap();
+        let loaded = Settings::load_from(&dir);
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        let mut settings = loaded.settings;
+        let haven = settings.layout(Some("Haven")).clone();
+        assert_eq!(haven.side_tabs.len(), 3);
+        assert!(haven.hidden_gauges.contains("WILLPOWER"));
+        assert_eq!(haven.gauge_colors["BLOODPOOL"], [140, 20, 50]);
+        assert!(haven.is_popped_out("Chat"));
+        // A profile without a server, quick connect and unknown profiles
+        // start clean.
+        assert_eq!(*settings.layout(Some("New profile")), GameLayout::default());
+        assert_eq!(*settings.layout(None), GameLayout::default());
+        assert_eq!(*settings.layout(Some("Gone")), GameLayout::default());
+        assert_eq!(settings.appearance.font_size, 22.0);
+
+        // Saved again: the old fields are gone and it reloads the same.
+        settings.save_to(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!text.contains("[appearance.capture_windows"));
+        let again = Settings::load_from(&dir).settings;
+        assert_eq!(again, settings);
+
+        // Editing one profile's layout leaves the others alone.
+        settings
+            .layout_mut(Some("New profile"))
+            .side_tabs
+            .insert("Map".into());
+        assert_eq!(settings.layout(Some("Haven")).side_tabs, haven.side_tabs);
+        assert_eq!(*settings.layout(None), GameLayout::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn docking_a_window_keeps_its_place() {
-        let mut look = Appearance::default();
+        let mut look = GameLayout::default();
         assert!(!look.is_popped_out("Chat"));
         look.set_popped_out("Chat", true);
         assert!(look.is_popped_out("Chat"));
