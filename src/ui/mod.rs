@@ -3,6 +3,7 @@ mod map_view;
 mod popout;
 mod session;
 mod settings_window;
+mod side_split;
 mod side_tabs;
 mod status_panel;
 mod terminal_view;
@@ -728,6 +729,7 @@ impl MuddyApp {
         };
         let shown_tabs = &mut look.side_tabs;
         let popped = &mut look.capture_windows;
+        let section_shares = &mut look.side_section_shares;
         // One view per capture panel, so a right-click menu opens only once.
         let views = &mut self.side_views;
         views.retain(|name, _| captures.contains(name));
@@ -843,43 +845,70 @@ impl MuddyApp {
                         }
                     });
                 } else {
-                    // Left/right side: sections stacked. The status block
-                    // gets the height it wants (measured last frame), at
-                    // most half; capture panels share the rest.
+                    // Left/right side: sections stacked, with a divider
+                    // between each pair that can be dragged. Until one is,
+                    // the status block gets the height it wants (measured
+                    // last frame), at most half; capture panels share the
+                    // rest.
                     let total = ui.available_height();
                     let width = ui.available_width();
                     let gap = 6.0 + 2.0 * ui.spacing().item_spacing.y;
+                    let room = (total - gap * (sections - 1) as f32).max(0.0);
                     let status_id = ui.id().with("status_block_height");
                     let wanted = ui
                         .data(|d| d.get_temp::<f32>(status_id))
                         .unwrap_or(total * 0.3);
                     let status_height = if show_status {
-                        wanted.clamp(0.0, total * 0.5)
+                        wanted.clamp(0.0, total * 0.5).min(room)
                     } else {
                         0.0
                     };
-                    let each = ((total - status_height - gap * (sections - 1) as f32)
-                        / captures.len() as f32)
-                        .max(0.0);
+                    let each = ((room - status_height) / captures.len() as f32).max(0.0);
+                    let mut order = captures.clone();
+                    if show_status {
+                        let at = if at_end { order.len() } else { 0 };
+                        order.insert(at, side_tabs::STATUS.to_string());
+                    }
+                    let defaults: Vec<f32> = order
+                        .iter()
+                        .map(|name| {
+                            if name == side_tabs::STATUS {
+                                status_height
+                            } else {
+                                each
+                            }
+                        })
+                        .collect();
+                    let mut heights = side_split::heights(&order, &defaults, section_shares, room);
+                    let mut moved = false;
+                    let mut reset = false;
                     let mut measured = None;
-                    if show_status && !at_end {
-                        measured = Some(fixed_block(ui, egui::vec2(width, status_height), |ui| {
-                            status(ui, false, false)
-                        }));
-                        ui.separator();
-                    }
-                    for (index, name) in captures.iter().enumerate() {
+                    for (index, name) in order.iter().enumerate() {
                         if index > 0 {
-                            ui.separator();
+                            match side_split::divider(ui, index) {
+                                side_split::Divider::Dragged(delta) => {
+                                    side_split::drag(&mut heights, index - 1, delta);
+                                    moved = true;
+                                }
+                                side_split::Divider::Reset => reset = true,
+                                side_split::Divider::Idle => {}
+                            }
                         }
-                        fixed_block(ui, egui::vec2(width, each), |ui| capture(ui, name));
+                        let size = egui::vec2(width, heights[index]);
+                        if name == side_tabs::STATUS {
+                            measured = Some(fixed_block(ui, size, |ui| status(ui, false, false)));
+                        } else {
+                            fixed_block(ui, size, |ui| capture(ui, name));
+                        }
                     }
-                    if show_status && at_end {
-                        ui.separator();
-                        let left = ui.available_height().max(0.0);
-                        measured = Some(fixed_block(ui, egui::vec2(width, left), |ui| {
-                            status(ui, false, false)
-                        }));
+                    if reset {
+                        for name in &order {
+                            section_shares.remove(name);
+                        }
+                        ui.ctx().request_repaint();
+                    } else if moved {
+                        side_split::remember(&order, &heights, room, section_shares);
+                        ui.ctx().request_repaint();
                     }
                     if let Some(measured) = measured
                         && (measured - wanted).abs() > 0.5

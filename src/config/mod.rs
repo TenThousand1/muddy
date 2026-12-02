@@ -78,6 +78,10 @@ pub struct GameLayout {
     /// Panels (capture panels, the map) that have had their own window, by
     /// name. Kept after docking back so a window reopens where it was.
     pub capture_windows: BTreeMap<String, PopoutWindow>,
+    /// Share of the side panel's height each stacked section (`Status`,
+    /// `Map`, `Chat`, ...) was dragged to, from 0 to 1. Sections never
+    /// dragged are left out and get their automatic height.
+    pub side_section_shares: BTreeMap<String, f32>,
 }
 
 impl Default for GameLayout {
@@ -87,6 +91,7 @@ impl Default for GameLayout {
             hidden_gauges: BTreeSet::new(),
             gauge_colors: BTreeMap::new(),
             capture_windows: BTreeMap::new(),
+            side_section_shares: BTreeMap::new(),
         }
     }
 }
@@ -397,6 +402,7 @@ impl Settings {
             hidden_gauges: look.old_hidden_gauges.take().unwrap_or_default(),
             gauge_colors: look.old_gauge_colors.take().unwrap_or_default(),
             capture_windows: look.old_capture_windows.take().unwrap_or_default(),
+            side_section_shares: BTreeMap::new(),
         };
         for profile in &mut self.profiles {
             if !profile.host.trim().is_empty() && profile.layout == GameLayout::default() {
