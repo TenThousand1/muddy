@@ -33,6 +33,9 @@ report for the starter project (`v0.1.0`). The project specification lives in
 - Moving routes between folders (or filing unfiled ones) leaves a dated
   mark for the old key, so another computer's older copy does not come
   back as a duplicate after a sync.
+- **Scroll bars easier to grab:** egui's floating bars scaled 2.5x, so
+  5 px at rest widening to 25 px under the pointer, with a longer minimum
+  handle (as in the D365 app).
 
 Validation: tests for folders, same names in two folders, filing,
 merging folders and the moved-away marks, and city pages (start walk,

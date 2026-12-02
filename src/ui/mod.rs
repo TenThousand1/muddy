@@ -56,6 +56,7 @@ impl MuddyApp {
         runtime: tokio::runtime::Handle,
         connect_to: Option<(String, String)>,
     ) -> Self {
+        grabbable_scroll_bars(&cc.egui_ctx);
         let loaded = Settings::load();
         let mut app = Self {
             runtime,
@@ -972,6 +973,24 @@ impl MuddyApp {
         }
         action
     }
+}
+
+/// Scroll bars that are easy to grab. egui's floating bars are a 2 px line
+/// at rest that widens to 10 px only while the pointer is over them: a thin
+/// target, and the resting line is easy to miss on long scrollback. Scaled
+/// rather than set, so the two widths keep the ratio egui tuned: 2.5 gives
+/// 5 px at rest and 25 px under the pointer (the same as the D365 app).
+/// The handle's minimum length grows with them, so it stays grabbable on
+/// 10 000 lines of scrollback where the handle is at its minimum.
+fn grabbable_scroll_bars(ctx: &egui::Context) {
+    const SCROLLBAR_SCALE: f32 = 2.5;
+    ctx.all_styles_mut(|style| {
+        let scroll = &mut style.spacing.scroll;
+        scroll.floating = true;
+        scroll.floating_width *= SCROLLBAR_SCALE;
+        scroll.bar_width *= SCROLLBAR_SCALE;
+        scroll.handle_min_length *= SCROLLBAR_SCALE;
+    });
 }
 
 /// Runs `add` in a block of exactly `size` at the cursor, so content that
