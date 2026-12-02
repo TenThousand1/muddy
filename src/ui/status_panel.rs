@@ -82,20 +82,33 @@ impl MudData {
         gauges
     }
 
-    pub fn show(&self, ui: &mut egui::Ui) {
+    /// `colors` holds the user's bar colors (edited from each bar's menu);
+    /// `horizontal` lays the bars out side by side for a top/bottom panel.
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        colors: &mut BTreeMap<String, [u8; 3]>,
+        horizontal: bool,
+    ) {
         let gauges = self.gauges();
         if !gauges.is_empty() {
-            for (label, current, max) in gauges {
-                let fraction = (current / max).clamp(0.0, 1.0) as f32;
-                let mut bar = egui::ProgressBar::new(fraction).text(format!(
-                    "{label}  {} / {}",
-                    fmt_number(current),
-                    fmt_number(max)
-                ));
-                if let Some(color) = gauge_color(&label) {
-                    bar = bar.fill(color);
+            if horizontal {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, current, max) in &gauges {
+                        gauge_bar(
+                            ui,
+                            label,
+                            *current,
+                            *max,
+                            colors,
+                            Some(HORIZONTAL_BAR_WIDTH),
+                        );
+                    }
+                });
+            } else {
+                for (label, current, max) in &gauges {
+                    gauge_bar(ui, label, *current, *max, colors, None);
                 }
-                ui.add(bar);
             }
             ui.separator();
         }
@@ -128,6 +141,122 @@ fn gauge_color(name: &str) -> Option<egui::Color32> {
         1 => Some(egui::Color32::from_rgb(120, 60, 170)),
         _ => None,
     }
+}
+
+/// Width of each bar when they sit side by side in a top/bottom panel.
+const HORIZONTAL_BAR_WIDTH: f32 = 220.0;
+
+/// Quick picks in a bar's color menu. Mid-tone on purpose, so the bar's
+/// light label text stays readable on every one of them.
+const SWATCHES: [(&str, [u8; 3]); 12] = [
+    ("Red", [180, 40, 40]),
+    ("Crimson", [140, 20, 50]),
+    ("Orange", [200, 100, 20]),
+    ("Gold", [160, 125, 20]),
+    ("Green", [40, 140, 60]),
+    ("Olive", [100, 120, 40]),
+    ("Teal", [20, 130, 130]),
+    ("Blue", [40, 90, 180]),
+    ("Purple", [120, 60, 170]),
+    ("Magenta", [170, 50, 130]),
+    ("Brown", [120, 80, 40]),
+    ("Grey", [100, 100, 100]),
+];
+
+/// The user's color for a bar if set, else the built-in default
+/// (`None` means the theme's selection blue).
+fn resolve_color(label: &str, colors: &BTreeMap<String, [u8; 3]>) -> Option<egui::Color32> {
+    colors
+        .get(label)
+        .map(|[r, g, b]| egui::Color32::from_rgb(*r, *g, *b))
+        .or_else(|| gauge_color(label))
+}
+
+/// One gauge. Left- or right-clicking it opens a color menu: swatches,
+/// a full picker, and a reset back to the default.
+fn gauge_bar(
+    ui: &mut egui::Ui,
+    label: &str,
+    current: f64,
+    max: f64,
+    colors: &mut BTreeMap<String, [u8; 3]>,
+    width: Option<f32>,
+) {
+    let fraction = (current / max).clamp(0.0, 1.0) as f32;
+    let fill = resolve_color(label, colors).unwrap_or(ui.visuals().selection.bg_fill);
+    let mut bar = egui::ProgressBar::new(fraction).fill(fill).text(format!(
+        "{label}  {} / {}",
+        fmt_number(current),
+        fmt_number(max)
+    ));
+    if let Some(width) = width {
+        bar = bar.desired_width(width);
+    }
+    let rect = ui.add(bar).rect;
+    let response = ui
+        .interact(rect, ui.id().with(("gauge", label)), egui::Sense::click())
+        .on_hover_text("Click to change this bar's color");
+    let toggle = response.clicked() || response.secondary_clicked();
+    egui::Popup::from_response(&response)
+        .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| color_menu(ui, label, fill, colors));
+}
+
+fn color_menu(
+    ui: &mut egui::Ui,
+    label: &str,
+    current: egui::Color32,
+    colors: &mut BTreeMap<String, [u8; 3]>,
+) {
+    ui.strong(format!("{label} color"));
+    egui::Grid::new(("swatches", label))
+        .spacing([4.0, 4.0])
+        .show(ui, |ui| {
+            for (index, (name, rgb)) in SWATCHES.iter().enumerate() {
+                let color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                let stroke = if color == current {
+                    egui::Stroke::new(2.0_f32, ui.visuals().strong_text_color())
+                } else if response.hovered() {
+                    egui::Stroke::new(1.0_f32, ui.visuals().text_color())
+                } else {
+                    egui::Stroke::NONE
+                };
+                ui.painter().rect_filled(rect, 3.0, color);
+                ui.painter()
+                    .rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+                if response.on_hover_text(*name).clicked() {
+                    colors.insert(label.to_string(), *rgb);
+                }
+                if index % 6 == 5 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.separator();
+    ui.label("Custom");
+    let mut picked = current;
+    if egui::color_picker::color_picker_color32(ui, &mut picked, egui::color_picker::Alpha::Opaque)
+    {
+        colors.insert(label.to_string(), [picked.r(), picked.g(), picked.b()]);
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                colors.contains_key(label),
+                egui::Button::new("Reset to default"),
+            )
+            .clicked()
+        {
+            colors.remove(label);
+        }
+        if ui.button("Close").clicked() {
+            egui::Popup::close_all(ui.ctx());
+        }
+    });
 }
 
 fn as_number(value: &Value) -> Option<f64> {
@@ -253,5 +382,24 @@ mod tests {
             json!({"HEALTH": "5", "HEALTH_MAX": "10", "LEVEL": "3"}),
         ));
         assert_eq!(data.gauges(), vec![("HEALTH".into(), 5.0, 10.0)]);
+    }
+
+    #[test]
+    fn user_colors_override_defaults() {
+        let mut colors = BTreeMap::new();
+        assert_eq!(resolve_color("HP", &colors), gauge_color("HP"));
+        assert_eq!(resolve_color("BLOODPOOL", &colors), None);
+        colors.insert("HP".to_string(), [10, 20, 30]);
+        colors.insert("BLOODPOOL".to_string(), [150, 20, 30]);
+        assert_eq!(
+            resolve_color("HP", &colors),
+            Some(egui::Color32::from_rgb(10, 20, 30))
+        );
+        assert_eq!(
+            resolve_color("BLOODPOOL", &colors),
+            Some(egui::Color32::from_rgb(150, 20, 30))
+        );
+        // Other bars keep their defaults.
+        assert_eq!(resolve_color("MANA", &colors), gauge_color("MANA"));
     }
 }

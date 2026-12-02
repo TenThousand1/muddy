@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use muddy::config::{Profile, Settings};
+use muddy::config::{PanelSide, Profile, Settings};
 use muddy::terminal::{Encoding, Palette};
 use session::{ConnectionState, Session};
 use settings_window::SettingsWindow;
@@ -243,6 +243,14 @@ impl MuddyApp {
                     .text("Font size"),
             );
             ui.checkbox(&mut look.show_side_panel, "Side panel (status, captures)");
+            ui.add_enabled_ui(look.show_side_panel, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Panel position");
+                    for side in PanelSide::ALL {
+                        ui.radio_value(&mut look.side_panel_position, side, side.label());
+                    }
+                });
+            });
             ui.separator();
             ui.label("Colors");
             for (name, _) in Palette::PRESETS {
@@ -544,28 +552,53 @@ impl MuddyApp {
             return None;
         }
         let mut action = None;
-        egui::SidePanel::right("side_panel")
-            .resizable(true)
-            .default_width(300.0)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if !session.data.is_empty() {
-                        ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
-                    }
-                    for name in session.panels.keys() {
-                        ui.selectable_value(&mut session.side_tab, name.clone(), name);
-                    }
-                });
-                ui.separator();
-                if let Some(panel) = session.panels.get(&session.side_tab) {
-                    action = self
-                        .panel_view
-                        .show(ui, panel, &Highlights::default())
-                        .action;
-                } else {
-                    session.data.show(ui);
+        let look = &mut self.settings.appearance;
+        let side = look.side_panel_position;
+        let colors = &mut look.gauge_colors;
+        let panel_view = &mut self.panel_view;
+        let contents = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !session.data.is_empty() {
+                    ui.selectable_value(&mut session.side_tab, "Status".to_string(), "Status");
+                }
+                for name in session.panels.keys() {
+                    ui.selectable_value(&mut session.side_tab, name.clone(), name);
                 }
             });
+            ui.separator();
+            if let Some(panel) = session.panels.get(&session.side_tab) {
+                action = panel_view.show(ui, panel, &Highlights::default()).action;
+            } else {
+                session.data.show(ui, colors, side.is_horizontal());
+            }
+        };
+        // Each side gets its own id so it remembers its own size.
+        match side {
+            PanelSide::Left => {
+                egui::SidePanel::left("side_panel_left")
+                    .resizable(true)
+                    .default_width(300.0)
+                    .show(ctx, contents);
+            }
+            PanelSide::Right => {
+                egui::SidePanel::right("side_panel")
+                    .resizable(true)
+                    .default_width(300.0)
+                    .show(ctx, contents);
+            }
+            PanelSide::Top => {
+                egui::TopBottomPanel::top("side_panel_top")
+                    .resizable(true)
+                    .default_height(180.0)
+                    .show(ctx, contents);
+            }
+            PanelSide::Bottom => {
+                egui::TopBottomPanel::bottom("side_panel_bottom")
+                    .resizable(true)
+                    .default_height(180.0)
+                    .show(ctx, contents);
+            }
+        }
         action
     }
 }

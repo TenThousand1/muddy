@@ -24,7 +24,8 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   selectable text; View menu for font size, color palette, encoding and
   protocol switches
 - Status panel with HP/mana-style gauges and a browser for all GMCP/MSDP/MSSP
-  data; protocol badges in the top bar
+  data, docked on any side of the window; click a gauge to change its color;
+  protocol badges in the top bar
 - Several sessions at once in tabs; connection profiles; settings saved
   automatically
 - Aliases (word and regex), triggers (send, highlight, gag, capture to a

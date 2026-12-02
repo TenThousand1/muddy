@@ -13,6 +13,20 @@ report for the starter project (`v0.1.0`). The project specification lives in
 
 ## Progress since baseline
 
+### Status panel on any side, gauge colors (`v0.5.8`)
+
+- **Panel position** (View menu and Settings → General): Left, Right
+  (default), Top or Bottom. Top/bottom lay the gauges side by side and wrap;
+  each side remembers its own size.
+- Left- or right-click a gauge for its color menu: 12 mid-tone swatches
+  (chosen so the light label text stays readable), a full color picker, and
+  Reset to default. Settings → General has **Reset all**.
+- Saved in `settings.toml` as `appearance.side_panel_position` and
+  `appearance.gauge_colors` (per gauge label, `[r, g, b]`).
+
+Validation: 212 tests pass (settings round-trip with both new fields; user
+colors override defaults per gauge); clippy clean. Not yet checked in the GUI.
+
 ### TLS connections (`v0.5.7`)
 
 - `src/network/tls.rs`: TLS via `rustls` (ring backend, no native build tools

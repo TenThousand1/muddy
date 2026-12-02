@@ -4,7 +4,7 @@
 use eframe::egui;
 
 use muddy::automation::{Alias, AliasSet, Trigger, TriggerSet};
-use muddy::config::{Profile, Settings};
+use muddy::config::{PanelSide, Profile, Settings};
 use muddy::terminal::{Encoding, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +387,29 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.end_row();
             ui.label("Side panel");
             ui.checkbox(&mut look.show_side_panel, "Show status and capture panels");
+            ui.end_row();
+            ui.label("Panel position");
+            egui::ComboBox::from_id_salt("side_panel_position")
+                .selected_text(look.side_panel_position.label())
+                .show_ui(ui, |ui| {
+                    for side in PanelSide::ALL {
+                        ui.selectable_value(&mut look.side_panel_position, side, side.label());
+                    }
+                });
+            ui.end_row();
+            ui.label("Status bar colors");
+            ui.horizontal(|ui| {
+                ui.weak("Click a bar to change it.");
+                if ui
+                    .add_enabled(
+                        !look.gauge_colors.is_empty(),
+                        egui::Button::new("Reset all"),
+                    )
+                    .clicked()
+                {
+                    look.gauge_colors.clear();
+                }
+            });
             ui.end_row();
 
             let p = &mut settings.protocols;

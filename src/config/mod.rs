@@ -13,6 +13,7 @@
 
 pub mod profiles;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,13 @@ pub struct Appearance {
     pub bold_is_bright: bool,
     pub encoding: Encoding,
     pub show_side_panel: bool,
+    /// Which edge of the window the status/capture panel sits on.
+    pub side_panel_position: PanelSide,
     pub scrollback_lines: usize,
+    /// Status bar colors chosen by the user, keyed by the bar's label
+    /// (e.g. `HP`, `MANA`) as `[r, g, b]`. Bars not listed use defaults.
+    /// Kept last: TOML tables must follow plain values.
+    pub gauge_colors: BTreeMap<String, [u8; 3]>,
 }
 
 impl Default for Appearance {
@@ -46,8 +53,38 @@ impl Default for Appearance {
             bold_is_bright: true,
             encoding: Encoding::Auto,
             show_side_panel: true,
+            side_panel_position: PanelSide::Right,
             scrollback_lines: crate::terminal::DEFAULT_SCROLLBACK,
+            gauge_colors: BTreeMap::new(),
         }
+    }
+}
+
+/// Window edge for the status/capture panel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PanelSide {
+    Left,
+    #[default]
+    Right,
+    Top,
+    Bottom,
+}
+
+impl PanelSide {
+    pub const ALL: [PanelSide; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+        }
+    }
+
+    /// Top and bottom panels lay their bars out side by side.
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
     }
 }
 
@@ -218,6 +255,11 @@ mod tests {
         settings.appearance.font_size = 18.0;
         settings.appearance.encoding = Encoding::Cp437;
         settings.protocols.mxp = false;
+        settings.appearance.side_panel_position = PanelSide::Bottom;
+        settings
+            .appearance
+            .gauge_colors
+            .insert("BLOODPOOL".into(), [150, 20, 30]);
         let mut profile = Profile::new("Aardwolf", "aardmud.org", 23);
         profile.aliases.push(Alias {
             pattern: "k".into(),
