@@ -87,12 +87,63 @@ pub fn typed(command: &str, prefix: &str) -> Option<Result<Vec<String>, String>>
     looks_like_one.then(|| expand(rest))
 }
 
+/// Where an imported route begins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteStart {
+    /// Where the page's directions begin: the city's recall point, or a
+    /// spot reached from it by the page's start walk (Geneva's West Gate).
+    PageStart,
+    /// The city's recall point itself (a `Name [City Recall]:` route).
+    Recall,
+    /// Somewhere else, named on the page (`[Ticket to Calais]`).
+    Elsewhere(String),
+}
+
 /// One route read from a directions page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedRoute {
-    pub location: Location,
-    /// Where the route starts if not from recall (e.g. `Ticket to Calais`).
-    pub start: Option<String>,
+    pub name: String,
+    /// Level range, if the page gives one.
+    pub levels: Option<String>,
+    pub start: RouteStart,
+    /// The walk itself, from its start.
+    pub steps: Vec<String>,
+}
+
+impl ImportedRoute {
+    /// The location to save: filed in `folder`, beginning with `recall`
+    /// when `recall` is set (routes that start at the city's recall
+    /// point), and with the page's `start_walk` before routes that begin
+    /// where the page's directions begin.
+    pub fn to_location(&self, folder: &str, recall: bool, start_walk: &[String]) -> Location {
+        let mut commands = Vec::new();
+        let mut note = Vec::new();
+        if let Some(levels) = &self.levels {
+            note.push(format!("Levels {levels}"));
+        }
+        match &self.start {
+            RouteStart::Elsewhere(place) => note.push(format!("Starts at {place}")),
+            start => {
+                if recall {
+                    commands.push("recall".to_string());
+                } else if !folder.trim().is_empty() {
+                    note.push(format!("Starts at {} recall", folder.trim()));
+                }
+                if *start == RouteStart::PageStart {
+                    commands.extend(start_walk.iter().cloned());
+                }
+            }
+        }
+        commands.extend(self.steps.iter().cloned());
+        Location {
+            name: self.name.clone(),
+            from: None,
+            to: None,
+            commands,
+            note: note.join(". "),
+            folder: folder.trim().to_string(),
+        }
+    }
 }
 
 /// What [`import_directions`] found.
@@ -101,24 +152,66 @@ pub struct Imported {
     pub routes: Vec<ImportedRoute>,
     /// Lines that looked like routes but could not be read, with why.
     pub problems: Vec<String>,
+    /// The city the page is for, if it says (`Keywords: geneva_dirs`, or
+    /// `[Geneva Recall]`).
+    pub city: Option<String>,
+    /// The speedwalk from the city's recall point to where the page's
+    /// directions begin, when the page gives one, e.g.
+    /// `(From West Gate, [Geneva Recall] 2sw (open west) w)`.
+    pub start_walk: Option<String>,
 }
 
 /// Reads a directions help page. Understood:
 ///
 /// * `(1-10)   Holy Grove   - 2s9en`: an optional level range, the name,
 ///   ` - `, then the speedwalk;
-/// * a speedwalk starting with `[Somewhere]`: a route that starts there
-///   instead of at recall;
+/// * a speedwalk starting with `[Somewhere]`: a route that starts there;
 /// * a line of just `- ...` continuing the previous route's speedwalk;
-/// * `Name:` on one line and its speedwalk on the next.
+/// * `Name:` on one line and its speedwalk on the next (`Name [City
+///   Recall]:` starts at the recall point itself);
+/// * `(From West Gate, [Geneva Recall] 2sw (open west) w)`: the walk from
+///   recall to where the other routes begin;
+/// * `Keywords: geneva_dirs`: the city's name.
 ///
-/// Routes without a `[start]` begin with `recall`, so they work from
-/// anywhere (pages like this give directions from the recall point).
+/// [`ImportedRoute::to_location`] then decides the folder, whether to
+/// begin with `recall`, and adds the start walk.
 pub fn import_directions(page: &str) -> Imported {
     let entry = Regex::new(r"^\s*(?:\(([^)]*)\)\s*)?(.+?)\s+-\s+(.+?)\s*$").expect("valid regex");
     let continuation = Regex::new(r"^\s*-\s+(.+?)\s*$").expect("valid regex");
     let heading = Regex::new(r"^\s*([^-()]+?):\s*$").expect("valid regex");
     let start = Regex::new(r"^\[([^\]]*)\]\s*(.*)$").expect("valid regex");
+    let keywords = Regex::new(r"(?i)^\s*keywords:\s*([a-z]+)_").expect("valid regex");
+    let recall_city = Regex::new(r"(?i)\[?\b([a-z]+)\s+recall\b").expect("valid regex");
+    let page_start =
+        Regex::new(r"(?i)\bfrom\b.*\[[^\]]*recall\]\s*(.+?)\)?\s*$").expect("valid regex");
+
+    let mut city = None;
+    let mut start_walk = None;
+    for line in page.lines() {
+        if city.is_none()
+            && let Some(caps) = keywords.captures(line)
+        {
+            let word = caps[1].to_lowercase();
+            let mut letters = word.chars();
+            city = letters
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>() + letters.as_str());
+        }
+        if start_walk.is_none()
+            && let Some(caps) = page_start.captures(line)
+            && expand(&caps[1]).is_ok()
+        {
+            start_walk = Some(caps[1].trim().to_string());
+        }
+    }
+    if city.is_none() {
+        city = page.lines().find_map(|line| {
+            recall_city
+                .captures(line)
+                .map(|caps| caps[1].to_string())
+                .filter(|name| !name.eq_ignore_ascii_case("from"))
+        });
+    }
 
     // (name, level range, speedwalk text) before expanding, so a route can
     // be continued on the next line.
@@ -154,37 +247,27 @@ pub fn import_directions(page: &str) -> Imported {
         }
     }
 
-    let mut imported = Imported::default();
+    let mut imported = Imported {
+        city,
+        start_walk,
+        ..Imported::default()
+    };
     for (name, levels, walk) in found {
         let (start_at, walk) = match start.captures(walk.trim()) {
-            Some(caps) => (Some(caps[1].trim().to_string()), caps[2].to_string()),
-            None => (None, walk),
+            Some(caps) => (
+                RouteStart::Elsewhere(caps[1].trim().to_string()),
+                caps[2].to_string(),
+            ),
+            None if name.to_lowercase().contains("recall]") => (RouteStart::Recall, walk),
+            None => (RouteStart::PageStart, walk),
         };
         match expand(&walk) {
-            Ok(steps) => {
-                let mut commands = Vec::with_capacity(steps.len() + 1);
-                if start_at.is_none() {
-                    commands.push("recall".to_string());
-                }
-                commands.extend(steps);
-                let mut note = Vec::new();
-                if let Some(levels) = levels.filter(|l| l.chars().any(|c| c.is_ascii_digit())) {
-                    note.push(format!("Levels {levels}"));
-                }
-                if let Some(start_at) = &start_at {
-                    note.push(format!("Starts at {start_at}"));
-                }
-                imported.routes.push(ImportedRoute {
-                    location: Location {
-                        name,
-                        from: None,
-                        to: None,
-                        commands,
-                        note: note.join(". "),
-                    },
-                    start: start_at,
-                });
-            }
+            Ok(steps) => imported.routes.push(ImportedRoute {
+                name,
+                levels: levels.filter(|l| l.chars().any(|c| c.is_ascii_digit())),
+                start: start_at,
+                steps,
+            }),
             Err(error) => imported.problems.push(format!("{name}: {error}")),
         }
     }
@@ -288,14 +371,58 @@ Town Directions (From Town Recall):
 See Also: harbor_directions
 ";
 
+    /// A city page whose directions begin at a gate, a walk from recall.
+    const CITY_PAGE: &str = "
+Keywords: harbor_directions harbor_dirs
+
+Getting to The Ports:
+Quay [Harbor Recall]:
+2sw (open west) w3s
+Harbor Directions: (From West Gate, [Harbor Recall] 2sw (open west) w)
+
+(1-10)   Dunes                  - 2s2es
+(40-60)  Far Town               - [Old Town South Gate] 5s4w
+";
+
+    #[test]
+    fn city_pages_give_a_folder_and_a_start_walk() {
+        let imported = import_directions(CITY_PAGE);
+        assert_eq!(imported.city.as_deref(), Some("Harbor"));
+        assert_eq!(imported.start_walk.as_deref(), Some("2sw (open west) w"));
+        let walk = expand(imported.start_walk.as_deref().unwrap()).unwrap();
+        let route = |name: &str| imported.routes.iter().find(|r| r.name == name).unwrap();
+
+        // From the gate: the start walk goes first; recall only if asked.
+        let dunes = route("Dunes").to_location("Harbor", false, &walk);
+        assert_eq!(dunes.folder, "Harbor");
+        assert_eq!(
+            dunes.commands[..5],
+            ["south", "south", "west", "open west", "west"]
+        );
+        assert_eq!(dunes.commands.len(), 5 + 5);
+        assert_eq!(dunes.note, "Levels 1-10. Starts at Harbor recall");
+        let dunes = route("Dunes").to_location("Harbor", true, &walk);
+        assert_eq!(dunes.commands[0], "recall");
+        assert_eq!(dunes.note, "Levels 1-10");
+
+        // From recall itself: no start walk.
+        let quay = route("Quay [Harbor Recall]");
+        assert_eq!(quay.start, RouteStart::Recall);
+        // 2sw (open west) w3s: s s w, open west, w, s s s.
+        assert_eq!(quay.to_location("Harbor", false, &walk).commands.len(), 8);
+
+        // From somewhere named: neither recall nor the start walk.
+        let far = route("Far Town").to_location("Harbor", true, &walk);
+        assert_eq!(far.commands[0], "south");
+        assert_eq!(far.note, "Levels 40-60. Starts at Old Town South Gate");
+    }
+
     #[test]
     fn reads_a_directions_page() {
         let imported = import_directions(PAGE);
-        let names: Vec<&str> = imported
-            .routes
-            .iter()
-            .map(|r| r.location.name.as_str())
-            .collect();
+        assert_eq!(imported.city.as_deref(), Some("Town"));
+        assert_eq!(imported.start_walk, None);
+        let names: Vec<&str> = imported.routes.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
             [
@@ -313,43 +440,33 @@ See Also: harbor_directions
             imported
                 .routes
                 .iter()
-                .find(|r| r.location.name == name)
+                .find(|r| r.name == name)
                 .unwrap()
+                .to_location("Town", true, &[])
         };
 
         let lake = route("Quiet Lake");
-        assert_eq!(lake.location.commands[0], "recall");
-        assert_eq!(lake.location.commands.len(), 1 + 11);
-        assert_eq!(lake.location.note, "Levels 5-15");
-        assert_eq!(lake.start, None);
+        assert_eq!(lake.commands[0], "recall");
+        assert_eq!(lake.commands.len(), 1 + 11);
+        assert_eq!(lake.note, "Levels 5-15");
+        assert_eq!(lake.folder, "Town");
 
+        assert_eq!(route("Bell Tower").commands[6..], ["open south", "south"]);
         assert_eq!(
-            route("Bell Tower").location.commands[6..],
-            ["open south", "south"]
-        );
-        assert_eq!(
-            route("Pier [Town Recall]")
-                .location
-                .commands
-                .last()
-                .unwrap(),
+            route("Pier [Town Recall]").commands.last().unwrap(),
             "buy ticket"
         );
 
         // Starts elsewhere: no recall, and the note says where.
         let far = route("Far City");
-        assert_eq!(far.start.as_deref(), Some("Ticket to Harbor"));
-        assert_eq!(far.location.commands[0], "south");
-        assert_eq!(
-            far.location.note,
-            "Levels 35-50. Starts at Ticket to Harbor"
-        );
+        assert_eq!(far.commands[0], "south");
+        assert_eq!(far.note, "Levels 35-50. Starts at Ticket to Harbor");
 
         // Continued on the next line; no level note for "xx-xxx".
         let hills = route("Far Hills [West Gate]");
-        assert_eq!(hills.location.commands.last().unwrap(), "south");
-        assert!(hills.location.commands.contains(&"open gate".to_string()));
-        assert_eq!(hills.location.note, "Starts at Ticket to Harbor");
+        assert_eq!(hills.commands.last().unwrap(), "south");
+        assert!(hills.commands.contains(&"open gate".to_string()));
+        assert_eq!(hills.note, "Starts at Ticket to Harbor");
 
         assert_eq!(imported.problems.len(), 1);
         assert!(imported.problems[0].starts_with("Broken:"));

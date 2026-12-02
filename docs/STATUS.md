@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.16` (Phase 5 client features, mapper)
+**Current version:** `v0.5.17` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,33 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Location folders, city directions import (`v0.5.17`)
+
+- Locations are filed in **folders** (e.g. one per city); the same name
+  can be in two folders (`Black Forest` from Chester and from Geneva).
+  A location's identity is its folder and name (`mapper::location_key`).
+  Folders are kept while empty and sync between computers.
+- Locations menu: a submenu per folder (Go, Edit, Delete; "Move the N
+  unfiled here"; Delete folder when empty), unfiled routes below, and a
+  New folder field. The route editor has a Folder choice.
+- **Import into a folder:** the folder defaults to the page's city
+  (`Keywords: geneva_dirs`); "Start each route with recall" (for your
+  hometown's page); and "From recall", the walk from the city's recall to
+  where the page's directions begin, read from lines like `(From West
+  Gate, [Geneva Recall] 2sw (open west) w)` and put before those routes.
+  `Name [City Recall]:` routes start at recall itself; `[Somewhere]`
+  routes start there. Without recall, routes are noted "Starts at City
+  recall".
+- Moving routes between folders (or filing unfiled ones) leaves a dated
+  mark for the old key, so another computer's older copy does not come
+  back as a duplicate after a sync.
+
+Validation: tests for folders, same names in two folders, filing,
+merging folders and the moved-away marks, and city pages (start walk,
+recall choice, recall-start and elsewhere routes); all tests pass; clippy
+and rustfmt clean. Older Muddy versions ignore folders: update every
+computer before it syncs a map with folders.
 
 ### Automatic login (`v0.5.16`)
 

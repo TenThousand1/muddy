@@ -89,6 +89,10 @@ pub struct WorldMap {
     /// case name, so a merge does not bring them back from an older copy.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deleted_locations: BTreeMap<String, u64>,
+    /// Folders the player made for routes (kept even while empty), in the
+    /// order they were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<String>,
     /// Changed since the last save.
     #[serde(skip)]
     dirty: bool,
@@ -101,9 +105,21 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The key routes are timed and deleted under.
-fn location_key(name: &str) -> String {
-    name.trim().to_lowercase()
+/// What identifies a route: its folder and name, ignoring case
+/// (`geneva/black forest`; just the name when unfiled). The same name may
+/// be in two folders. Routes are found, timed and deleted under this.
+pub fn location_key(folder: &str, name: &str) -> String {
+    let (folder, name) = (folder.trim().to_lowercase(), name.trim().to_lowercase());
+    if folder.is_empty() {
+        name
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// A key as a caller passed it, compared the way keys are stored.
+fn normal_key(key: &str) -> String {
+    key.trim().to_lowercase()
 }
 
 fn map_version() -> u32 {
@@ -160,6 +176,16 @@ pub struct Location {
     /// starts when that is not recall.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The folder it is filed in (e.g. a city); empty when unfiled.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+}
+
+impl Location {
+    /// Its identity: folder and name (see [`location_key`]).
+    pub fn key(&self) -> String {
+        location_key(&self.folder, &self.name)
+    }
 }
 
 /// Collects the commands sent while recording a route.
@@ -198,6 +224,7 @@ impl RouteRecorder {
             to,
             commands: self.commands,
             note: String::new(),
+            folder: String::new(),
         }
     }
 }
@@ -261,26 +288,22 @@ impl WorldMap {
         &self.locations
     }
 
-    /// The saved route with this name (ignoring case).
-    pub fn location(&self, name: &str) -> Option<&Location> {
-        let name = name.trim();
-        self.locations
-            .iter()
-            .find(|location| location.name.eq_ignore_ascii_case(name))
+    /// The saved route with this key (see [`location_key`]; for an
+    /// unfiled route that is just its name), ignoring case.
+    pub fn location(&self, key: &str) -> Option<&Location> {
+        let key = normal_key(key);
+        self.locations.iter().find(|location| location.key() == key)
     }
 
-    /// Saves a route, replacing one with the same name. Routes without a
-    /// name or without commands are refused (returns false).
+    /// Saves a route, replacing one with the same folder and name. Routes
+    /// without a name or without commands are refused (returns false).
     pub fn save_location(&mut self, location: Location) -> bool {
         if location.name.trim().is_empty() || location.commands.is_empty() {
             return false;
         }
-        let key = location_key(&location.name);
-        match self
-            .locations
-            .iter_mut()
-            .find(|old| old.name.eq_ignore_ascii_case(location.name.trim()))
-        {
+        let key = location.key();
+        self.add_folder(&location.folder);
+        match self.locations.iter_mut().find(|old| old.key() == key) {
             Some(old) => *old = location,
             None => self.locations.push(location),
         }
@@ -290,14 +313,13 @@ impl WorldMap {
         true
     }
 
-    /// Deletes a saved route. Returns false if there was none by that name.
-    pub fn remove_location(&mut self, name: &str) -> bool {
+    /// Deletes a saved route by key. Returns false if there was none.
+    pub fn remove_location(&mut self, key: &str) -> bool {
+        let key = normal_key(key);
         let before = self.locations.len();
-        self.locations
-            .retain(|location| !location.name.eq_ignore_ascii_case(name.trim()));
+        self.locations.retain(|location| location.key() != key);
         let removed = self.locations.len() != before;
         if removed {
-            let key = location_key(name);
             self.location_times.remove(&key);
             self.deleted_locations.insert(key, now_secs());
             self.dirty = true;
@@ -305,33 +327,100 @@ impl WorldMap {
         removed
     }
 
-    /// Replaces the route called `original` with an edited one, which may
-    /// have a new name; it keeps its place in the list. Refused (false) if
-    /// the edit has no name or no commands, if `original` is gone, or if the
-    /// new name belongs to a different route (that one would be lost).
-    pub fn update_location(&mut self, original: &str, location: Location) -> bool {
-        let name = location.name.trim();
-        if name.is_empty() || location.commands.is_empty() {
+    /// Folders for routes: the ones made, then any a route is filed in
+    /// that is not among them (e.g. merged from another computer).
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders = self.folders.clone();
+        for location in &self.locations {
+            let folder = location.folder.trim();
+            if !folder.is_empty() && !folders.iter().any(|f| f.eq_ignore_ascii_case(folder)) {
+                folders.push(folder.to_string());
+            }
+        }
+        folders
+    }
+
+    /// Makes a folder (kept even while empty). False if the name is blank
+    /// or already a folder.
+    pub fn add_folder(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.folders.iter().any(|f| f.eq_ignore_ascii_case(name)) {
             return false;
         }
-        let Some(index) = self
+        self.folders.push(name.to_string());
+        self.dirty = true;
+        true
+    }
+
+    /// Removes an empty folder. False if it has routes in it or is unknown.
+    pub fn remove_folder(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if self
             .locations
             .iter()
-            .position(|old| old.name.eq_ignore_ascii_case(original.trim()))
-        else {
+            .any(|l| l.folder.trim().eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        let before = self.folders.len();
+        self.folders.retain(|f| !f.eq_ignore_ascii_case(name));
+        let removed = self.folders.len() != before;
+        self.dirty |= removed;
+        removed
+    }
+
+    /// Files every unfiled route into `folder`, as moves (so other
+    /// computers' unfiled copies do not come back after a sync). Routes
+    /// whose name is already taken there stay unfiled. Returns how many
+    /// moved.
+    pub fn file_unfiled(&mut self, folder: &str) -> usize {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return 0;
+        }
+        self.add_folder(folder);
+        let unfiled: Vec<Location> = self
+            .locations
+            .iter()
+            .filter(|l| l.folder.trim().is_empty())
+            .cloned()
+            .collect();
+        let mut moved = 0;
+        for location in unfiled {
+            let original = location.key();
+            let mut filed = location;
+            filed.folder = folder.to_string();
+            if self.update_location(&original, filed) {
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Replaces the route with key `original` with an edited one, which may
+    /// have a new name or folder; it keeps its place in the list. Refused
+    /// (false) if the edit has no name or no commands, if `original` is
+    /// gone, or if its new folder and name belong to a different route
+    /// (that one would be lost).
+    pub fn update_location(&mut self, original: &str, location: Location) -> bool {
+        if location.name.trim().is_empty() || location.commands.is_empty() {
+            return false;
+        }
+        let (old_key, new_key) = (normal_key(original), location.key());
+        let Some(index) = self.locations.iter().position(|old| old.key() == old_key) else {
             return false;
         };
         let clash = self
             .locations
             .iter()
             .enumerate()
-            .any(|(i, other)| i != index && other.name.eq_ignore_ascii_case(name));
+            .any(|(i, other)| i != index && other.key() == new_key);
         if clash {
             return false;
         }
         if self.locations[index] != location {
+            self.add_folder(&location.folder);
             let now = now_secs();
-            let (old_key, new_key) = (location_key(original), location_key(name));
             if old_key != new_key {
                 // Renamed: the old name is gone everywhere, not just here.
                 self.location_times.remove(&old_key);
@@ -436,7 +525,12 @@ impl WorldMap {
         }
         changed |= added > 0;
 
-        // Locations, name by name.
+        // Folders: union, so a folder made on either computer shows.
+        for folder in &other.folders {
+            changed |= self.add_folder(folder);
+        }
+
+        // Locations, folder-and-name by folder-and-name.
         for (key, &when) in &other.deleted_locations {
             let ours = self.deleted_locations.entry(key.clone()).or_insert(0);
             if when > *ours {
@@ -445,7 +539,7 @@ impl WorldMap {
             }
         }
         for theirs in &other.locations {
-            let key = location_key(&theirs.name);
+            let key = theirs.key();
             let their_time = other.location_times.get(&key).copied().unwrap_or(0);
             if self
                 .deleted_locations
@@ -456,10 +550,7 @@ impl WorldMap {
                 continue;
             }
             let our_time = self.location_times.get(&key).copied();
-            let index = self
-                .locations
-                .iter()
-                .position(|l| l.name.eq_ignore_ascii_case(theirs.name.trim()));
+            let index = self.locations.iter().position(|l| l.key() == key);
             let newer = match (index, our_time) {
                 (None, _) => true,
                 (Some(_), Some(ours)) => their_time > ours,
@@ -481,30 +572,25 @@ impl WorldMap {
         let deleted = &self.deleted_locations;
         let before = self.locations.len();
         self.locations.retain(|location| {
-            let key = location_key(&location.name);
+            let key = location.key();
             let saved = times.get(&key).copied().unwrap_or(0);
             deleted.get(&key).is_none_or(|&gone| gone < saved)
         });
         if self.locations.len() != before {
             changed = true;
         }
-        let kept: Vec<String> = self
-            .locations
-            .iter()
-            .map(|l| location_key(&l.name))
-            .collect();
+        let kept: Vec<String> = self.locations.iter().map(Location::key).collect();
         self.location_times.retain(|key, _| kept.contains(key));
 
         self.dirty |= changed;
         added
     }
 
-    /// True if a route other than `except` already uses `name`.
-    pub fn location_name_taken(&self, name: &str, except: &str) -> bool {
-        self.locations.iter().any(|location| {
-            location.name.eq_ignore_ascii_case(name.trim())
-                && !location.name.eq_ignore_ascii_case(except.trim())
-        })
+    /// True if a route other than the one with key `except` already has
+    /// key `key` (the same folder and name).
+    pub fn location_key_taken(&self, key: &str, except: &str) -> bool {
+        let (key, except) = (normal_key(key), normal_key(except));
+        key != except && self.locations.iter().any(|location| location.key() == key)
     }
 
     /// Applies a GMCP `Room.Info` body sent to the player at `at`, and moves
@@ -1352,6 +1438,51 @@ mod tests {
     }
 
     #[test]
+    fn folders_hold_routes_and_the_same_name_twice() {
+        let route = |folder: &str, name: &str| Location {
+            name: name.into(),
+            from: None,
+            to: None,
+            commands: vec!["north".into()],
+            note: String::new(),
+            folder: folder.into(),
+        };
+        let mut map = WorldMap::new();
+        assert!(map.add_folder("Geneva"));
+        assert!(!map.add_folder(" geneva "), "already there");
+        map.save_location(route("", "Haven Lake"));
+        map.save_location(route("Chester", "Black Forest"));
+        map.save_location(route("Geneva", "Black Forest"));
+        assert_eq!(map.locations().len(), 2 + 1);
+        assert_eq!(map.folders(), ["Geneva", "Chester"]);
+        assert!(map.location("geneva/black forest").is_some());
+        assert!(map.location("Chester/Black Forest").is_some());
+        assert!(map.location("haven lake").is_some());
+
+        // An empty folder can go; one with routes cannot.
+        assert!(map.add_folder("Venice"));
+        assert!(map.remove_folder("venice"));
+        assert!(!map.remove_folder("Geneva"));
+
+        // Filing unfiled routes moves them, leaving a mark for the old key.
+        assert_eq!(map.file_unfiled("Chester"), 1);
+        assert!(map.location("haven lake").is_none());
+        assert!(map.location("chester/haven lake").is_some());
+        assert!(map.deleted_locations.contains_key("haven lake"));
+        assert_eq!(map.file_unfiled("Chester"), 0);
+
+        // Another computer still has the unfiled copy: it does not return,
+        // and folders made there arrive here.
+        let mut laptop = WorldMap::new();
+        laptop.save_location(route("", "Haven Lake"));
+        laptop.location_times.insert("haven lake".into(), 1);
+        laptop.add_folder("Figueres");
+        map.merge(&laptop);
+        assert!(map.location("haven lake").is_none());
+        assert!(map.folders().contains(&"Figueres".to_string()));
+    }
+
+    #[test]
     fn merging_locations_keeps_the_newest_and_honours_deletes() {
         let route = |name: &str, step: &str| Location {
             name: name.into(),
@@ -1359,6 +1490,7 @@ mod tests {
             to: None,
             commands: vec!["recall".into(), step.into()],
             note: String::new(),
+            folder: String::new(),
         };
         let mut desktop = WorldMap::new();
         let mut laptop = WorldMap::new();
@@ -1446,6 +1578,7 @@ mod tests {
             to: Some(900),
             commands: commands.iter().map(|c| c.to_string()).collect(),
             note: String::new(),
+            folder: String::new(),
         };
         let mut map = WorldMap::new();
         map.save_location(route("Lake", &["recall", "south"]));
@@ -1458,8 +1591,8 @@ mod tests {
         assert!(map.location("Lake").is_none());
 
         // Renaming onto another route is refused; changing case is not.
-        assert!(map.location_name_taken("crypt", "Haven Lake"));
-        assert!(!map.location_name_taken("HAVEN LAKE", "Haven Lake"));
+        assert!(map.location_key_taken("crypt", "Haven Lake"));
+        assert!(!map.location_key_taken("HAVEN LAKE", "Haven Lake"));
         assert!(!map.update_location("Haven Lake", route("Crypt", &["north"])));
         assert!(map.update_location("Haven Lake", route("HAVEN LAKE", &["north"])));
         assert_eq!(map.locations().len(), 2);
@@ -1532,6 +1665,7 @@ mod tests {
             to: Some(2),
             commands: vec!["north".into()],
             note: "Levels 1-10".into(),
+            folder: "Chester".into(),
         });
         map.save(&path).unwrap();
         assert!(!map.is_dirty());

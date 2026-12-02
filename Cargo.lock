@@ -1983,7 +1983,7 @@ dependencies = [
 
 [[package]]
 name = "muddy"
-version = "0.5.16"
+version = "0.5.17"
 dependencies = [
  "eframe",
  "keyring",

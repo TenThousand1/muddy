@@ -27,22 +27,29 @@ pub enum MapAction {
     /// Save the route being recorded under this name.
     SaveRecording(String),
     CancelRecording,
-    /// Send a saved location's commands.
+    /// Send a saved location's commands (by key: folder and name).
     Go(String),
+    /// Delete a saved location (by key).
     Delete(String),
+    /// Make a folder for routes.
+    NewFolder(String),
+    /// Remove an empty folder.
+    RemoveFolder(String),
+    /// File every unfiled route into this folder.
+    FileUnfiled(String),
     /// Walk to the clicked room by the shortest known way.
     WalkTo(RoomId),
     /// Pull other computers' maps, merge, then push this one.
     SyncNow,
     /// Stop the walk in progress.
     StopWalk,
-    /// Replace the route called `original` with an edited one.
+    /// Replace the route with key `original` with an edited one.
     Edit {
         original: String,
         location: Location,
     },
     /// Save routes read from a directions help page. With `keep_existing`,
-    /// routes whose name is already taken are skipped.
+    /// routes whose folder and name are already taken are skipped.
     Import {
         locations: Vec<Location>,
         keep_existing: bool,
@@ -52,19 +59,39 @@ pub enum MapAction {
 /// A saved route open in the editor.
 #[derive(Debug, Clone)]
 struct RouteEdit {
-    /// The route's name when the editor opened.
+    /// The route's key (folder and name) when the editor opened.
     original: String,
     name: String,
+    folder: String,
     note: String,
     /// One command per line.
     commands: String,
 }
 
-/// The Import directions window's text and choice.
+/// The Import directions window's text and choices.
 #[derive(Debug, Clone)]
 struct ImportDraft {
     page: String,
     keep_existing: bool,
+    /// Folder to file the routes in; `None` uses the city the page names.
+    folder: Option<String>,
+    /// Begin routes with `recall` (right for your hometown's page).
+    recall: bool,
+    /// Walk from the city's recall to where the page's directions begin;
+    /// `None` uses what the page says.
+    start_walk: Option<String>,
+}
+
+impl ImportDraft {
+    fn new() -> Self {
+        Self {
+            page: String::new(),
+            keep_existing: true,
+            folder: None,
+            recall: true,
+            start_walk: None,
+        }
+    }
 }
 
 impl RouteEdit {
@@ -96,6 +123,8 @@ pub struct MapView {
     importing: Option<ImportDraft>,
     /// Show what the colors and marks mean.
     show_legend: bool,
+    /// Name typed for a new folder in the Locations menu.
+    new_folder: String,
 }
 
 impl Default for MapView {
@@ -109,6 +138,7 @@ impl Default for MapView {
             editing: None,
             importing: None,
             show_legend: false,
+            new_folder: String::new(),
         }
     }
 }
@@ -393,6 +423,21 @@ impl MapView {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut edit.name);
                         ui.end_row();
+                        ui.label("Folder");
+                        egui::ComboBox::from_id_salt("route_editor_folder")
+                            .selected_text(if edit.folder.is_empty() {
+                                "Unfiled".to_string()
+                            } else {
+                                edit.folder.clone()
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut edit.folder, String::new(), "Unfiled");
+                                for folder in map.folders() {
+                                    let label = folder.clone();
+                                    ui.selectable_value(&mut edit.folder, folder, label);
+                                }
+                            });
+                        ui.end_row();
                         ui.label("Note");
                         ui.add(
                             egui::TextEdit::singleline(&mut edit.note)
@@ -412,8 +457,11 @@ impl MapView {
                     Some("Needs a name")
                 } else if commands.is_empty() {
                     Some("Needs at least one command")
-                } else if map.location_name_taken(&edit.name, &edit.original) {
-                    Some("Another location already has that name")
+                } else if map.location_key_taken(
+                    &muddy::mapper::location_key(&edit.folder, &edit.name),
+                    &edit.original,
+                ) {
+                    Some("That folder already has a location with that name")
                 } else {
                     None
                 };
@@ -439,6 +487,7 @@ impl MapView {
                                 to: saved.to,
                                 commands,
                                 note: edit.note.trim().to_string(),
+                                folder: edit.folder.trim().to_string(),
                             },
                         });
                         done = true;
@@ -459,6 +508,30 @@ impl MapView {
     fn import_window(&mut self, ctx: &egui::Context, map: &WorldMap) -> Option<MapAction> {
         let draft = self.importing.as_mut()?;
         let imported = speedwalk::import_directions(&draft.page);
+        let folder = draft
+            .folder
+            .clone()
+            .unwrap_or_else(|| imported.city.clone().unwrap_or_default());
+        let start_walk_text = draft
+            .start_walk
+            .clone()
+            .unwrap_or_else(|| imported.start_walk.clone().unwrap_or_default());
+        let start_walk = if start_walk_text.trim().is_empty() {
+            Ok(Vec::new())
+        } else {
+            speedwalk::expand(&start_walk_text)
+        };
+        let locations: Vec<Location> = imported
+            .routes
+            .iter()
+            .map(|route| {
+                route.to_location(
+                    &folder,
+                    draft.recall,
+                    start_walk.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect();
         let mut action = None;
         let mut open = true;
         let mut done = false;
@@ -470,8 +543,8 @@ impl MapView {
             .show(ctx, |ui| {
                 ui.label(
                     "Paste a directions help page. Each line like \
-                     \"(5-15) Haven Lake - 2s6e3n\" becomes a location that starts \
-                     with recall; one starting \"[Somewhere]\" starts there instead.",
+                     \"(5-15) Haven Lake - 2s6e3n\" becomes a location in the folder \
+                     below; one starting \"[Somewhere]\" starts there instead.",
                 );
                 egui::ScrollArea::vertical()
                     .id_salt("import_page")
@@ -485,29 +558,69 @@ impl MapView {
                                 .hint_text("(5-15)  Haven Lake  - 2s6e3n"),
                         );
                     });
+                egui::Grid::new("import_options")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Folder");
+                        let mut chosen = folder.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut chosen)
+                                    .hint_text("Unfiled")
+                                    .desired_width(160.0),
+                            )
+                            .on_hover_text("Usually the city the page is for")
+                            .changed()
+                        {
+                            draft.folder = Some(chosen);
+                        }
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(&mut draft.recall, "Start each route with recall")
+                            .on_hover_text(
+                                "Recall takes you to your hometown. Tick this for your \
+                                 hometown's page; untick it for other cities, and stand at \
+                                 that city's recall before you click Go.",
+                            );
+                        ui.end_row();
+                        ui.label("From recall");
+                        let mut walk = start_walk_text.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut walk)
+                                    .hint_text("nothing: routes start at recall")
+                                    .desired_width(200.0),
+                            )
+                            .on_hover_text(
+                                "The walk from the city's recall to where the page's \
+                                 directions begin (e.g. a gate). Added before those routes.",
+                            )
+                            .changed()
+                        {
+                            draft.start_walk = Some(walk);
+                        }
+                        ui.end_row();
+                    });
+                if let Err(error) = &start_walk {
+                    ui.colored_label(RECORDING, format!("From recall: {error}"));
+                }
                 ui.separator();
-                let taken = imported
-                    .routes
+                let taken = locations
                     .iter()
-                    .filter(|r| map.location(&r.location.name).is_some())
+                    .filter(|l| map.location(&l.key()).is_some())
                     .count();
-                ui.label(format!("{} routes found", imported.routes.len()));
+                ui.label(format!("{} routes found", locations.len()));
                 egui::ScrollArea::vertical()
                     .id_salt("import_preview")
                     .max_height(200.0)
                     .show(ui, |ui| {
-                        for route in &imported.routes {
-                            let location = &route.location;
-                            let steps = location
-                                .commands
-                                .iter()
-                                .filter(|c| c.as_str() != "recall")
-                                .count();
-                            let mut line = format!("{}: {steps} steps", location.name);
+                        for location in &locations {
+                            let mut line =
+                                format!("{}: {} commands", location.name, location.commands.len());
                             if !location.note.is_empty() {
                                 line.push_str(&format!(" ({})", location.note));
                             }
-                            if map.location(&location.name).is_some() {
+                            if map.location(&location.key()).is_some() {
                                 line.push_str(if draft.keep_existing {
                                     " [yours kept]"
                                 } else {
@@ -527,14 +640,16 @@ impl MapView {
                     );
                 }
                 ui.horizontal(|ui| {
-                    let ready = !imported.routes.is_empty();
+                    let ready = !locations.is_empty() && start_walk.is_ok();
                     if ui
                         .add_enabled(ready, egui::Button::new("Import"))
-                        .on_disabled_hover_text("No routes found yet")
+                        .on_disabled_hover_text(
+                            "No routes found yet, or the From recall walk is not valid",
+                        )
                         .clicked()
                     {
                         action = Some(MapAction::Import {
-                            locations: imported.routes.iter().map(|r| r.location.clone()).collect(),
+                            locations: locations.clone(),
                             keep_existing: draft.keep_existing,
                         });
                         done = true;
@@ -547,6 +662,43 @@ impl MapView {
         if done || !open {
             self.importing = None;
         }
+        action
+    }
+
+    /// One saved route in the Locations menu: Go, its name (hover: note),
+    /// and Edit / Delete.
+    fn location_row(&mut self, ui: &mut egui::Ui, location: &Location) -> Option<MapAction> {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if ui
+                .button("Go")
+                .on_hover_text(location.commands.join(", "))
+                .clicked()
+            {
+                action = Some(MapAction::Go(location.key()));
+                ui.close();
+            }
+            let label = ui.label(&location.name);
+            if !location.note.is_empty() {
+                label.on_hover_text(&location.note);
+            }
+            ui.menu_button("...", |ui| {
+                if ui.button("Edit").clicked() {
+                    self.editing = Some(RouteEdit {
+                        original: location.key(),
+                        name: location.name.clone(),
+                        folder: location.folder.clone(),
+                        note: location.note.clone(),
+                        commands: location.commands.join("\n"),
+                    });
+                    ui.close();
+                }
+                if ui.button(format!("Delete {}", location.name)).clicked() {
+                    action = Some(MapAction::Delete(location.key()));
+                    ui.close();
+                }
+            });
+        });
         action
     }
 
@@ -611,55 +763,90 @@ impl MapView {
                     )
                     .clicked()
                 {
-                    self.importing = Some(ImportDraft {
-                        page: String::new(),
-                        keep_existing: true,
-                    });
+                    self.importing = Some(ImportDraft::new());
                 }
                 let locations = map.locations();
-                if !locations.is_empty() {
-                    ui.menu_button(format!("Locations ({})", locations.len()), |ui| {
+                let folders = map.folders();
+                ui.menu_button(format!("Locations ({})", locations.len()), |ui| {
+                    let unfiled: Vec<&Location> = locations
+                        .iter()
+                        .filter(|l| l.folder.trim().is_empty())
+                        .collect();
+                    for folder in &folders {
+                        let inside: Vec<&Location> = locations
+                            .iter()
+                            .filter(|l| l.folder.trim().eq_ignore_ascii_case(folder))
+                            .collect();
+                        ui.menu_button(format!("{folder} ({})", inside.len()), |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(420.0)
+                                .show(ui, |ui| {
+                                    if inside.is_empty() {
+                                        ui.weak("Empty");
+                                    }
+                                    for location in inside {
+                                        if let Some(chosen) = self.location_row(ui, location) {
+                                            action = Some(chosen);
+                                        }
+                                    }
+                                });
+                            ui.separator();
+                            if !unfiled.is_empty()
+                                && ui
+                                    .button(format!("Move the {} unfiled here", unfiled.len()))
+                                    .clicked()
+                            {
+                                action = Some(MapAction::FileUnfiled(folder.clone()));
+                                ui.close();
+                            }
+                            let empty = !locations
+                                .iter()
+                                .any(|l| l.folder.trim().eq_ignore_ascii_case(folder));
+                            if ui
+                                .add_enabled(empty, egui::Button::new("Delete folder"))
+                                .on_disabled_hover_text("Only empty folders can be deleted")
+                                .clicked()
+                            {
+                                action = Some(MapAction::RemoveFolder(folder.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                    if !unfiled.is_empty() {
+                        if !folders.is_empty() {
+                            ui.separator();
+                            ui.weak("Unfiled");
+                        }
                         egui::ScrollArea::vertical()
-                            .max_height(420.0)
+                            .id_salt("unfiled_locations")
+                            .max_height(320.0)
                             .show(ui, |ui| {
-                                for location in locations {
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .button("Go")
-                                            .on_hover_text(location.commands.join(", "))
-                                            .clicked()
-                                        {
-                                            action = Some(MapAction::Go(location.name.clone()));
-                                            ui.close();
-                                        }
-                                        let label = ui.label(&location.name);
-                                        if !location.note.is_empty() {
-                                            label.on_hover_text(&location.note);
-                                        }
-                                        ui.menu_button("...", |ui| {
-                                            if ui.button("Edit").clicked() {
-                                                self.editing = Some(RouteEdit {
-                                                    original: location.name.clone(),
-                                                    name: location.name.clone(),
-                                                    note: location.note.clone(),
-                                                    commands: location.commands.join("\n"),
-                                                });
-                                                ui.close();
-                                            }
-                                            if ui
-                                                .button(format!("Delete {}", location.name))
-                                                .clicked()
-                                            {
-                                                action =
-                                                    Some(MapAction::Delete(location.name.clone()));
-                                                ui.close();
-                                            }
-                                        });
-                                    });
+                                for location in unfiled {
+                                    if let Some(chosen) = self.location_row(ui, location) {
+                                        action = Some(chosen);
+                                    }
                                 }
                             });
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_folder)
+                                .hint_text("New folder")
+                                .desired_width(110.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                !self.new_folder.trim().is_empty(),
+                                egui::Button::new("Add"),
+                            )
+                            .clicked()
+                        {
+                            action =
+                                Some(MapAction::NewFolder(std::mem::take(&mut self.new_folder)));
+                        }
                     });
-                }
+                });
             }
         });
         action

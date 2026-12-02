@@ -968,11 +968,30 @@ impl Session {
                 self.send_route(&location.name, &location.commands, settings);
                 self.focus_command = true;
             }
-            MapAction::Delete(name) => {
-                if self.map.borrow_mut().remove_location(&name) {
+            MapAction::Delete(key) => {
+                if self.map.borrow_mut().remove_location(&key) {
                     self.map_touched();
-                    self.terminal.system(&format!("[Deleted location {name}]"));
+                    self.terminal.system(&format!("[Deleted location {key}]"));
                 }
+            }
+            MapAction::NewFolder(name) => {
+                if self.map.borrow_mut().add_folder(&name) {
+                    self.map_touched();
+                    self.terminal
+                        .system(&format!("[New folder {}]", name.trim()));
+                }
+            }
+            MapAction::RemoveFolder(name) => {
+                if self.map.borrow_mut().remove_folder(&name) {
+                    self.map_touched();
+                    self.terminal.system(&format!("[Removed folder {name}]"));
+                }
+            }
+            MapAction::FileUnfiled(folder) => {
+                let moved = self.map.borrow_mut().file_unfiled(&folder);
+                self.map_touched();
+                self.terminal
+                    .system(&format!("[Moved {moved} unfiled locations into {folder}]"));
             }
             MapAction::WalkTo(target) => {
                 if !self.is_connected() {
@@ -1047,7 +1066,7 @@ impl Session {
                 {
                     let mut map = self.map.borrow_mut();
                     for location in locations {
-                        if keep_existing && map.location(&location.name).is_some() {
+                        if keep_existing && map.location(&location.key()).is_some() {
                             kept += 1;
                         } else if map.save_location(location) {
                             added += 1;
