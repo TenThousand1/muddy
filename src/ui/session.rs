@@ -826,7 +826,7 @@ impl Session {
             MapAction::SyncNow => {
                 if self.sync.is_none() {
                     self.terminal.system(
-                        "[Map sync is off: set Map sync folder in Settings > General, then reconnect]",
+                        "[Map sync is off: set Map sync folder in Settings > Input & display, then reconnect]",
                     );
                 } else {
                     self.terminal.system("[Map sync: pulling...]");

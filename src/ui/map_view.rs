@@ -181,7 +181,7 @@ impl MapView {
                 .small_button("Sync")
                 .on_hover_text(
                     "Pull your other computers' maps, then push this one \
-                     (set the sync folder in Settings > General)",
+                     (set the sync folder in Settings > Input & display)",
                 )
                 .clicked()
             {

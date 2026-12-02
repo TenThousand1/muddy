@@ -16,7 +16,7 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ### Map sync between computers, map legend (`v0.5.14`)
 
 - **Map sync** (`mapper::sync`) through a git repository cloned on each
-  computer (Settings > General > Map sync folder; optional computer name).
+  computer (Settings > Input & display > Map sync folder; optional computer name).
   Each computer writes only its own file per server,
   `<host>_<port>.<computer>.json`, so pulls and pushes never conflict.
   Maps are still saved locally as before; sync is on top.
@@ -46,7 +46,7 @@ through a local bare repository; all tests pass; clippy and rustfmt clean.
   next of `n s e w u d`; no diagonals, so `sw` is south then west) and
   `(open south)` commands in parentheses.
 - **Typed speedwalks:** a command starting with the speedwalk prefix
-  (Settings > General, default `.`) and then a digit, direction or `(` is
+  (Settings > Input & display, default `.`) and then a digit, direction or `(` is
   walked: `.2s6e3n`. Aliases can produce them. Sent through the same spam
   guard as map walks. Anything else starting with `.` is sent as typed.
 - **Import directions** on the Map tab: paste a directions help page
@@ -88,7 +88,7 @@ routes. All tests pass; clippy and rustfmt clean.
 - Old settings migrate on load: the shared layout goes to every profile
   with a server and no layout of its own; quick connect and server-less
   profiles start clean. The old fields are dropped on the next save.
-- The View menu and Settings > General edit the layout of the profile of
+- The View menu and Settings > Input & display edit the layout of the profile of
   the tab you are on.
 - Each tab has its own map view (zoom, pan, follow, route name, route
   editor) instead of one shared by every tab. Map data was already per
