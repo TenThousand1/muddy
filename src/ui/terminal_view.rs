@@ -60,6 +60,11 @@ pub struct TerminalView {
     pub palette: Palette,
     pub font_size: f32,
     menu: Option<LinkMenu>,
+    /// The view is at the bottom and should stay there as text arrives.
+    following: bool,
+    /// The height a drawn row really takes, measured; `None` until a row
+    /// has been drawn (the font's row height is used until then).
+    row_px: Option<f32>,
 }
 
 impl Default for TerminalView {
@@ -68,6 +73,8 @@ impl Default for TerminalView {
             palette: Palette::default(),
             font_size: 14.0,
             menu: None,
+            following: true,
+            row_px: None,
         }
     }
 }
@@ -123,9 +130,23 @@ impl TerminalView {
                     total_rows += rows_of(current);
                 }
 
-                let mut scroll = egui::ScrollArea::vertical()
-                    .stick_to_bottom(highlights.scroll_to.is_none())
-                    .auto_shrink([false, false]);
+                // Following the bottom is done here rather than with egui's
+                // stick_to_bottom: that moves to the new bottom only after
+                // the rows were drawn, so every new line (each Enter) showed
+                // one frame at the old position and the text hopped. The
+                // row count is known before drawing, so the bottom is too.
+                // Rows are laid out with the height a drawn row really takes
+                // (measured last frame): a label is a fraction of a pixel
+                // taller than the font's row height, which over a screen of
+                // rows put the computed bottom a row short.
+                let row_height = self.row_px.unwrap_or(row_height);
+                let bottom = (total_rows as f32 * row_height - available.y).max(0.0);
+                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                let forced = highlights.scroll_to.is_none() && self.following;
+                if forced {
+                    scroll = scroll.vertical_scroll_offset(bottom);
+                }
+                let mut measured: Option<f32> = None;
                 if let Some(target) = highlights.scroll_to {
                     let before: usize = lines
                         .iter()
@@ -135,7 +156,7 @@ impl TerminalView {
                     let offset = before as f32 * row_height - available.y / 2.0;
                     scroll = scroll.vertical_scroll_offset(offset.max(0.0));
                 }
-                ui.scope(|ui| {
+                let shown = ui.scope(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     scroll.show_rows(ui, row_height, total_rows, |ui, visible| {
                         let all = lines.iter().chain((!current.is_empty()).then_some(current));
@@ -161,6 +182,9 @@ impl TerminalView {
                                             .wrap_mode(egui::TextWrapMode::Extend)
                                             .selectable(true),
                                     );
+                                    if measured.is_none() {
+                                        measured = Some(response.rect.height());
+                                    }
                                     let mut menu = None;
                                     if !links.is_empty() {
                                         let (clicked, link_menu) = link_interaction(
@@ -183,8 +207,23 @@ impl TerminalView {
                                 row += 1;
                             }
                         }
-                    });
+                    })
                 });
+                if let Some(height) = measured.filter(|h| *h > 0.5)
+                    && (height - row_height).abs() > 0.01
+                {
+                    self.row_px = Some(height);
+                    ui.ctx().request_repaint();
+                }
+                // Still following after any scrolling done this frame? Only
+                // scrolling up from where we put it stops it (never a gap
+                // in our own sums); scrolling back to the bottom resumes it.
+                let output = shown.inner;
+                let max = (output.content_size.y - output.inner_rect.height()).max(0.0);
+                let offset = output.state.offset.y;
+                let at_bottom = offset >= max - row_height * 0.5;
+                let left_alone = forced && offset >= bottom.min(max) - 0.5;
+                self.following = at_bottom || left_alone;
             });
         if new_menu.is_some() {
             self.menu = new_menu;

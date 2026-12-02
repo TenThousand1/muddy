@@ -36,6 +36,14 @@ report for the starter project (`v0.1.0`). The project specification lives in
 - **Scroll bars easier to grab:** egui's floating bars scaled 2.5x, so
   5 px at rest widening to 25 px under the pointer, with a longer minimum
   handle (as in the D365 app).
+- **No more text hop on Enter:** output views follow the bottom
+  themselves, setting the exact bottom offset before drawing (the row
+  count is known), instead of egui's `stick_to_bottom`, which moved there
+  only after drawing and showed every new line one frame late. Rows are
+  laid out at the measured height of a drawn row (a label is a fraction of
+  a pixel taller than the font's row height, which otherwise left the
+  computed bottom a row short). Only scrolling up stops following;
+  scrolling back to the bottom resumes it. Checked by the user.
 
 Validation: tests for folders, same names in two folders, filing,
 merging folders and the moved-away marks, and city pages (start walk,
