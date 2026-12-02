@@ -32,6 +32,9 @@ pub const CHANNELS_PANEL: &str = "Channels";
 /// A changed map is written this long after its first unsaved change, so
 /// walking around does not rewrite the file on every step.
 const MAP_SAVE_DELAY: Duration = Duration::from_secs(30);
+/// How long a walk waits for the server to answer a step before sending
+/// the next one anyway.
+const WALK_STEP_WAIT: Duration = Duration::from_millis(1500);
 
 /// A copy of a captured line with `[TAG] ` in front, in the dim cyan the
 /// client uses for its own notes, so the channel shows at a glance.
@@ -153,6 +156,10 @@ pub struct Session {
     map_changed_at: Option<Instant>,
     /// A route being recorded for the Locations list.
     pub recorder: Option<RouteRecorder>,
+    /// A walk being sent one step at a time (click-to-walk, Go, speedwalk).
+    walk: Option<Walk>,
+    /// The server answered since the walk's last step was sent.
+    walk_answered: bool,
     /// Map sync for this tab's server, when a sync folder is set.
     sync: Option<MapSync>,
     /// Background git work that will report back.
@@ -200,6 +207,8 @@ impl Session {
             map_path: None,
             map_changed_at: None,
             recorder: None,
+            walk: None,
+            walk_answered: false,
             sync: None,
             sync_jobs: Vec::new(),
             push_after_pull: false,
@@ -354,6 +363,7 @@ impl Session {
         self.terminal.system("[Disconnected by user]");
         self.write_log("# disconnected by user");
         self.cursor.clear();
+        self.walk = None;
         self.start_push(false);
     }
 
@@ -627,6 +637,8 @@ impl Session {
             self.send_raw(&input, false);
             return;
         }
+        // Typing anything (flee, a spell) takes over from a walk.
+        self.stop_walk("you typed a command");
         self.history.push(&input);
         self.send_expanded(&input, settings);
     }
@@ -680,11 +692,81 @@ impl Session {
             ));
             return false;
         }
-        let echo = settings.input.echo_commands;
-        for command in &commands {
-            self.send_player(command, echo);
+        if commands.is_empty() {
+            return true;
         }
+        if self.walk.is_some() {
+            self.stop_walk("a new walk started");
+        }
+        self.walk = Some(Walk {
+            name: what.to_string(),
+            total: commands.len(),
+            steps: commands.into(),
+            echo: settings.input.echo_commands,
+            waiting_since: None,
+        });
+        self.advance_walk();
         true
+    }
+
+    /// Sends the walk's next step, or ends the walk when none are left.
+    fn advance_walk(&mut self) {
+        let Some(walk) = &mut self.walk else {
+            return;
+        };
+        let Some(step) = walk.steps.pop_front() else {
+            self.walk = None;
+            return;
+        };
+        walk.waiting_since = Some(Instant::now());
+        let echo = walk.echo;
+        if let Some(ctx) = &self.repaint {
+            // Wake up for the timeout even if the server stays quiet.
+            ctx.request_repaint_after(WALK_STEP_WAIT);
+        }
+        self.send_player(&step, echo);
+    }
+
+    /// The server answered (a prompt, or GMCP vitals, which servers like
+    /// HavenMUD send with every prompt). The next step goes out in
+    /// `continue_walk`, after the reply's lines were checked for a block.
+    fn walk_reply(&mut self) {
+        if self.walk.is_some() {
+            self.walk_answered = true;
+        }
+    }
+
+    /// Sends the next step once the last one was answered, or after
+    /// `WALK_STEP_WAIT` without an answer (servers with neither prompt
+    /// markers nor GMCP).
+    fn continue_walk(&mut self) {
+        let answered = std::mem::take(&mut self.walk_answered);
+        let Some(since) = self.walk.as_ref().and_then(|walk| walk.waiting_since) else {
+            return;
+        };
+        if answered || since.elapsed() >= WALK_STEP_WAIT {
+            self.advance_walk();
+        }
+    }
+
+    /// Stops a walk, dropping the steps not sent yet.
+    pub fn stop_walk(&mut self, why: &str) {
+        if let Some(walk) = self.walk.take() {
+            let left = walk.steps.len();
+            if left > 0 {
+                self.terminal.system(&format!(
+                    "[Walk to {} stopped ({why}): {left} of {} steps not sent]",
+                    walk.name, walk.total
+                ));
+            }
+        }
+    }
+
+    /// The walk in progress: (where to, steps sent, total).
+    pub fn walk_progress(&self) -> Option<(String, usize, usize)> {
+        self.walk
+            .as_ref()
+            .map(|walk| (walk.name.clone(), walk.total - walk.steps.len(), walk.total))
     }
 
     /// Starts the map's save countdown if it has unsaved changes.
@@ -823,6 +905,10 @@ impl Session {
                 }
                 self.focus_command = true;
             }
+            MapAction::StopWalk => {
+                self.stop_walk("Stop");
+                self.focus_command = true;
+            }
             MapAction::SyncNow => {
                 if self.sync.is_none() {
                     self.terminal.system(
@@ -910,10 +996,14 @@ impl Session {
                     self.connection = None;
                     self.events = None;
                     self.cursor.clear();
+                    self.walk = None;
                     self.start_push(false);
                 }
                 NetworkEvent::Data(bytes) => self.terminal.feed(&bytes),
-                NetworkEvent::Prompt => self.terminal.prompt(),
+                NetworkEvent::Prompt => {
+                    self.terminal.prompt();
+                    self.walk_reply();
+                }
                 NetworkEvent::RemoteEcho(on) => self.remote_echo = on,
                 NetworkEvent::Status(status) => self.status = status,
                 NetworkEvent::Protocol(event) => self.protocol_event(event),
@@ -932,6 +1022,9 @@ impl Session {
             self.save_map();
         }
         self.poll_sync();
+        // After the lines above were checked: a block has already stopped
+        // the walk.
+        self.continue_walk();
         any
     }
 
@@ -942,6 +1035,9 @@ impl Session {
                 continue;
             };
             self.write_log(&text);
+            if self.walk.is_some() && muddy::mapper::walk_blocked(&text) {
+                self.stop_walk(text.trim());
+            }
             if self.triggers.is_empty() {
                 continue;
             }
@@ -1034,6 +1130,11 @@ impl Session {
                         .apply_room_info(&mut self.cursor, &message.data);
                     self.map_touched();
                 }
+                // Sent with every prompt by HavenMUD and others: the
+                // server has answered the last walk step.
+                if message.package.eq_ignore_ascii_case("Char.Vitals") {
+                    self.walk_reply();
+                }
                 self.data.set_gmcp(&message.package, message.data);
             }
             SessionEvent::Msdp(variables) => {
@@ -1080,7 +1181,19 @@ fn remember_open_map(path: &Path, map: &SharedMap) {
     });
 }
 
-/// Closing a tab or quitting saves the map.
+/// A walk sent one step at a time, so it can be stopped: by the Stop
+/// button, by typing a command, or when the server says the way is blocked.
+struct Walk {
+    /// Where to, for messages.
+    name: String,
+    /// Steps not sent yet.
+    steps: std::collections::VecDeque<String>,
+    total: usize,
+    echo: bool,
+    /// When the last step was sent; `None` before the first.
+    waiting_since: Option<Instant>,
+}
+
 /// Where this tab's server's maps are shared, for map sync.
 struct MapSync {
     /// The local clone of the sync repository.

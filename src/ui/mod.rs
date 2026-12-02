@@ -714,6 +714,7 @@ impl MuddyApp {
         let map_ref = session.map.borrow();
         let map = &*map_ref;
         let here = session.cursor.room();
+        let walking = session.walk_progress();
         let recorder = session.recorder.as_ref();
         let map_view = &mut session.map_view;
         // A Map tab button press, carried out once the panel is drawn.
@@ -760,7 +761,7 @@ impl MuddyApp {
             };
             let mut capture = |ui: &mut egui::Ui, name: &String| {
                 if name == side_tabs::MAP {
-                    if let Some(chosen) = map_view.show(ui, map, here, recorder) {
+                    if let Some(chosen) = map_view.show(ui, map, here, recorder, walking.clone()) {
                         map_action = Some(chosen);
                     }
                 } else if let (Some(panel), Some(view)) = (panels.get(name), views.get_mut(name)) {
@@ -1028,6 +1029,11 @@ impl eframe::App for MuddyApp {
         if self.session().search.open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.session().search.open = false;
             self.session().focus_command = true;
+        } else if self.session().walk_progress().is_some()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            // Escape stops a walk in progress.
+            self.session().stop_walk("Escape");
         }
 
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
@@ -1096,6 +1102,7 @@ impl eframe::App for MuddyApp {
             session.profile.as_deref(),
         )
         .capture_windows;
+        let walking = session.walk_progress();
         let map_ref = session.map.borrow();
         let (map_view, map, here, recorder) = (
             &mut session.map_view,
@@ -1105,7 +1112,7 @@ impl eframe::App for MuddyApp {
         );
         let mut map_action = None;
         let mut map_body = |ui: &mut egui::Ui| {
-            if let Some(chosen) = map_view.show(ui, map, here, recorder) {
+            if let Some(chosen) = map_view.show(ui, map, here, recorder, walking.clone()) {
                 map_action = Some(chosen);
             }
         };

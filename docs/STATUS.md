@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.14` (Phase 5 client features, mapper)
+**Current version:** `v0.5.15` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,25 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Walks can be stopped (`v0.5.15`)
+
+- Click-to-walk, Locations Go and typed speedwalks are sent **one step
+  at a time**: the next step goes when the server answers the last (a
+  GA/EOR prompt, or GMCP `Char.Vitals`, which HavenMUD sends with every
+  prompt), or after 1.5 s without an answer. Unsent steps stay in Muddy.
+- A walk stops, dropping the steps not yet sent, on the Map tab's
+  **Stop** button (shown with "Walking to X: n of m"), on **Escape**, when
+  you **type any command** (e.g. `flee`), on disconnect, and by itself
+  when the server says the way is blocked (`mapper::walk_blocked`: "Alas,
+  you cannot go that way", "The gate is closed", "too exhausted", "still
+  fighting", and the like). The reply is checked before the next step is
+  sent, so nothing slips past a block.
+
+Validation: test for the blocking messages; all tests pass; clippy and
+rustfmt clean. Not yet tried in the running app. With a MUD prompt
+switched off, HavenMUD sends no vitals, so walks fall back to one step per
+1.5 s.
 
 ### Map sync between computers, map legend (`v0.5.14`)
 

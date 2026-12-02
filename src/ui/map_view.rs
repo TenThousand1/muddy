@@ -34,6 +34,8 @@ pub enum MapAction {
     WalkTo(RoomId),
     /// Pull other computers' maps, merge, then push this one.
     SyncNow,
+    /// Stop the walk in progress.
+    StopWalk,
     /// Replace the route called `original` with an edited one.
     Edit {
         original: String,
@@ -113,13 +115,15 @@ impl Default for MapView {
 
 impl MapView {
     /// Draws the tab. `here` is this tab's character's room (the map may be
-    /// shared with an alt's tab); `recorder` the route being recorded.
+    /// shared with an alt's tab); `recorder` the route being recorded;
+    /// `walking` the walk in progress as (where to, steps sent, total).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         map: &WorldMap,
         here: Option<RoomId>,
         recorder: Option<&RouteRecorder>,
+        walking: Option<(String, usize, usize)>,
     ) -> Option<MapAction> {
         if map.is_empty() {
             ui.weak(
@@ -188,6 +192,21 @@ impl MapView {
                 action = Some(MapAction::SyncNow);
             }
         });
+        if let Some((to, sent, total)) = walking {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(CURRENT, format!("Walking to {to}: {sent} of {total}"));
+                if ui
+                    .button("Stop")
+                    .on_hover_text(
+                        "Stop here; the remaining steps are not sent. \
+                         Escape or typing any command also stops it.",
+                    )
+                    .clicked()
+                {
+                    action = Some(MapAction::StopWalk);
+                }
+            });
+        }
         if self.show_legend {
             legend(ui, map);
         }

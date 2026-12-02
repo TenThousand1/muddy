@@ -775,6 +775,26 @@ pub fn direction_offset(direction: &str) -> Option<(i32, i32, i32)> {
     })
 }
 
+/// Whether a line from the server means a walk cannot go on: the way is
+/// blocked, shut, or the player is fighting or worn out. These are the
+/// ROM-family messages (HavenMUD's among them).
+pub fn walk_blocked(line: &str) -> bool {
+    const BLOCKERS: [&str; 10] = [
+        "alas, you cannot go that way",
+        "you can't go that way",
+        "you cannot go that way",
+        " is closed.",
+        "too exhausted",
+        "you are still fighting",
+        "you need a boat",
+        "you can't fly",
+        "that room is private",
+        "refuses to go that way",
+    ];
+    let line = line.to_lowercase();
+    BLOCKERS.iter().any(|blocker| line.contains(blocker))
+}
+
 /// Most MUDs disconnect a player who sends the same line too many times in
 /// a row (ROM-family servers force `quit` at 25). Routes with a run this
 /// long that cannot be varied are not sent.
@@ -1228,6 +1248,28 @@ mod tests {
         // Nothing left over for the next real step either.
         map.apply_room_info(&mut at, &haven(51, "Steps", json!({"south": 50})));
         assert!(map.room(50).unwrap().doors.is_empty());
+    }
+
+    #[test]
+    fn lines_that_stop_a_walk() {
+        for line in [
+            "Alas, you cannot go that way.",
+            "The gate is closed.",
+            "You are too exhausted to move another step.",
+            "No way!  You are still fighting!",
+            "You need a boat to go there.",
+            "Your mount subbornly refuses to go that way.",
+        ] {
+            assert!(walk_blocked(line), "{line}");
+        }
+        for line in [
+            "Town Square",
+            "Exits: north east",
+            "The gate is open.",
+            "A guard says 'Closed for the night.'",
+        ] {
+            assert!(!walk_blocked(line), "{line}");
+        }
     }
 
     #[test]
