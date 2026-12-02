@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-01
-**Current version:** `v0.5.15` (Phase 5 client features, mapper)
+**Current version:** `v0.5.16` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,28 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Automatic login (`v0.5.16`)
+
+- Profiles have **characters** (Settings > Profiles > Characters): name,
+  Set/Change password, Forget, Remove (which also forgets the password).
+  A character picker sits next to the profile picker; picking a profile
+  selects its first character, or choose "Log in by hand".
+- Passwords live in the OS vault (`config::credentials`, `keyring`
+  crate): Windows Credential Manager, the Secret Service on Linux, the
+  macOS Keychain; filed under `Muddy` / `host:port/character`, never in
+  `settings.toml`, logs, route recordings or map sync.
+- On connect: the name is sent once the greeting has been quiet for
+  0.6 s; the password only when the server then hides echo; Enter when
+  it shows echo again (HavenMUD's "Hit Return" after the password). The
+  password is never echoed or logged. Stops on "Wrong password" or
+  "Illegal name", when you type anything, on disconnect, or after 15 s
+  without the next step.
+
+Validation: vault round trip checked against Windows Credential Manager
+(save, read, forget a throwaway entry); test for the vault account names;
+all tests pass; clippy and rustfmt clean. Logged in to HavenMUD by the user;
+not yet built on Linux (CI will).
 
 ### Walks can be stopped (`v0.5.15`)
 

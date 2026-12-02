@@ -464,6 +464,33 @@ merged map, so the repository grows with the number of computers.
 
 ---
 
+## D26. Auto-login: passwords in the OS vault, login driven by echo
+
+**Date:** 2026-12-02
+
+**Decision:** Profiles list characters; each character's password is
+stored with the `keyring` crate in the operating system's vault (Windows
+Credential Manager, the Secret Service on Linux, the macOS Keychain) under
+`Muddy` / `host:port/character`, never in `settings.toml`. On connect
+Muddy sends the name once the greeting has gone quiet, the password only
+when the server then hides echo (`WILL ECHO`), and Enter when it shows
+echo again (`WONT ECHO`, password accepted). This supersedes the "not
+stored: passwords" note in D18.
+
+**Why:** The settings file is plain text and easy to copy; the OS vault
+is encrypted for the user's account and is what browsers and git use.
+Tying the password to the server's echo change means it is never sent in
+reply to an ordinary prompt, and works on any MUD that masks password
+input, without per-MUD prompt patterns.
+
+**Cost:** One more dependency (`keyring`, pure Rust on Linux through the
+Secret Service, so a desktop keyring must be running there). MUDs that do
+not hide echo for passwords are not logged in automatically (the login
+gives up after 15 s and says so). Renaming a character orphans its old
+vault entry.
+
+---
+
 ## Deferred (decided not to do yet)
 
 - **BINARY** is refused; CHARSET (added in v0.4.0) covers what MUDs need.

@@ -28,6 +28,9 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   or hide it; the data browser can be hidden; protocol badges in the top bar
 - Several sessions at once in tabs; connection profiles; settings saved
   automatically
+- Automatic login: characters per profile, passwords in the system's own
+  password vault (Windows Credential Manager, Linux keyring), never in the
+  settings file; name, password and Enter are sent as the server asks
 - Aliases (word and regex), triggers (send, highlight, gag, capture to a
   panel with a `[TAG]`), `;` command separator, command history (Up/Down)
 - Right-click any word in the output: `help <word>`, copy, find, or

@@ -394,6 +394,33 @@ impl MuddyApp {
                             }
                         }
                     });
+                // Who logs in automatically, when the profile has characters.
+                let characters: Vec<String> = session
+                    .profile(settings)
+                    .map(|p| p.characters.iter().map(|c| c.name.clone()).collect())
+                    .unwrap_or_default();
+                if !characters.is_empty() {
+                    egui::ComboBox::from_id_salt("character_picker")
+                        .selected_text(
+                            session
+                                .character
+                                .clone()
+                                .unwrap_or_else(|| "Log in by hand".into()),
+                        )
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut session.character, None, "Log in by hand");
+                            for name in characters {
+                                let label = name.clone();
+                                ui.selectable_value(&mut session.character, Some(name), label);
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Logs in automatically on Connect: name, then the saved password, \
+                             then Enter. Passwords are set in Settings > Profiles.",
+                        );
+                }
             });
             // Example text shows while a field is empty and not focused, so
             // clicking into it gives a truly blank field.

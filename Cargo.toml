@@ -1,6 +1,6 @@
 [package]
 name = "muddy"
-version = "0.5.15"
+version = "0.5.16"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -28,6 +28,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "1"
+# Saved character passwords live in the OS vault (Windows Credential Manager,
+# the Secret Service on Linux, the macOS Keychain), never in settings.toml.
+keyring = { version = "3.6", default-features = false, features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "crypto"] }

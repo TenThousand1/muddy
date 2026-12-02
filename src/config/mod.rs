@@ -11,6 +11,7 @@
 //! fails to parse is renamed to `settings.toml.broken` rather than
 //! overwritten.
 
+pub mod credentials;
 pub mod profiles;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use profiles::Profile;
+pub use profiles::{Character, Profile};
 
 use crate::automation::{Alias, Trigger};
 use crate::telnet::Protocols;

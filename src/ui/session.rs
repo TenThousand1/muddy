@@ -139,6 +139,11 @@ pub struct Session {
     pub tls: bool,
     /// With TLS, accept any certificate (from the profile).
     pub tls_accept_any: bool,
+    /// Character to log in as automatically (from the profile); `None`
+    /// logs in by hand.
+    pub character: Option<String>,
+    /// An automatic login in progress.
+    login: Option<Login>,
     pub command: String,
     pub history: History,
     pub terminal: Terminal,
@@ -197,6 +202,8 @@ impl Session {
             port: String::new(),
             tls: false,
             tls_accept_any: false,
+            character: None,
+            login: None,
             command: String::new(),
             history: History::default(),
             terminal: Terminal::default(),
@@ -253,6 +260,114 @@ impl Session {
         self.tls = profile.tls;
         self.tls_accept_any = profile.tls_accept_any_certificate;
         self.name = profile.name.clone();
+        // The first character logs in unless another is picked.
+        self.character = profile.characters.first().map(|c| c.name.clone());
+    }
+
+    /// Looks up the chosen character's saved password and arms the login.
+    fn prepare_login(&mut self, host: &str, port: u16) {
+        self.login = None;
+        let Some(name) = self.character.clone().filter(|n| !n.trim().is_empty()) else {
+            return;
+        };
+        match muddy::config::credentials::password(host, port, &name) {
+            Ok(Some(password)) => {
+                self.login = Some(Login {
+                    name,
+                    password,
+                    stage: LoginStage::WaitForPrompt,
+                    since: Instant::now(),
+                    heard: false,
+                });
+            }
+            Ok(None) => self.terminal.system(&format!(
+                "[No saved password for {name}: log in by hand, or save one in Settings > Profiles]"
+            )),
+            Err(error) => self.terminal.system(&format!(
+                "[Could not read {name}'s password ({error}): log in by hand]"
+            )),
+        }
+    }
+
+    /// Moves the login on: sends the name once the server has sent its
+    /// greeting and gone quiet (waiting for input), and gives up if a step
+    /// takes too long. The password and Enter follow the server's echo
+    /// changes (see `login_echo`).
+    fn advance_login(&mut self) {
+        let Some(login) = &mut self.login else {
+            return;
+        };
+        let waited = login.since.elapsed();
+        match login.stage {
+            LoginStage::WaitForPrompt if login.heard && waited >= LOGIN_QUIET => {
+                let name = login.name.clone();
+                login.stage = LoginStage::AwaitPassword;
+                login.since = Instant::now();
+                self.send_raw(&name, true);
+            }
+            LoginStage::WaitForPrompt => {
+                if waited >= LOGIN_STEP_LIMIT {
+                    self.stop_login("the server never asked for a name");
+                }
+            }
+            LoginStage::AwaitPassword | LoginStage::AwaitAccepted => {
+                if waited >= LOGIN_STEP_LIMIT {
+                    self.stop_login(
+                        "the server did not ask for a password the usual way; finish by hand",
+                    );
+                }
+            }
+        }
+    }
+
+    /// The server switched its echo: off asks for the password (only right
+    /// after we sent the name), back on means it was accepted, so press
+    /// Enter (the "Hit Return" after the password) and finish.
+    fn login_echo(&mut self, server_echoes: bool) {
+        let Some(login) = &mut self.login else {
+            return;
+        };
+        match (login.stage, server_echoes) {
+            (LoginStage::AwaitPassword, true) => {
+                let password = std::mem::take(&mut login.password);
+                login.stage = LoginStage::AwaitAccepted;
+                login.since = Instant::now();
+                // Never echoed or logged: send_raw skips the log while the
+                // server hides echo.
+                self.send_raw(&password, false);
+            }
+            (LoginStage::AwaitAccepted, false) => {
+                let name = login.name.clone();
+                self.login = None;
+                self.send_raw("", false);
+                self.terminal.system(&format!(
+                    "[Logged in {name}: name, password and Enter sent]"
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    /// Text arrived: while waiting to send the name, restart the quiet
+    /// timer (the name goes once the server stops talking).
+    fn login_heard(&mut self) {
+        if let Some(login) = &mut self.login
+            && login.stage == LoginStage::WaitForPrompt
+        {
+            login.heard = true;
+            login.since = Instant::now();
+            if let Some(ctx) = &self.repaint {
+                ctx.request_repaint_after(LOGIN_QUIET);
+            }
+        }
+    }
+
+    /// Abandons an automatic login, saying why.
+    fn stop_login(&mut self, why: &str) {
+        if let Some(login) = self.login.take() {
+            self.terminal
+                .system(&format!("[Login for {} stopped: {why}]", login.name));
+        }
     }
 
     /// Recompiles aliases/triggers from settings (profile ones first) and
@@ -308,6 +423,7 @@ impl Session {
         self.rebuild_automation(settings);
         self.repaint = Some(ctx.clone());
         self.open_map(&host, port, &settings.sync);
+        self.prepare_login(&host, port);
         let profile = self.profile(settings).cloned();
         let encoding = profile
             .as_ref()
@@ -364,6 +480,7 @@ impl Session {
         self.write_log("# disconnected by user");
         self.cursor.clear();
         self.walk = None;
+        self.login = None;
         self.start_push(false);
     }
 
@@ -637,6 +754,7 @@ impl Session {
             self.send_raw(&input, false);
             return;
         }
+        self.stop_login("you typed");
         // Typing anything (flee, a spell) takes over from a walk.
         self.stop_walk("you typed a command");
         self.history.push(&input);
@@ -997,14 +1115,21 @@ impl Session {
                     self.events = None;
                     self.cursor.clear();
                     self.walk = None;
+                    self.login = None;
                     self.start_push(false);
                 }
-                NetworkEvent::Data(bytes) => self.terminal.feed(&bytes),
+                NetworkEvent::Data(bytes) => {
+                    self.terminal.feed(&bytes);
+                    self.login_heard();
+                }
                 NetworkEvent::Prompt => {
                     self.terminal.prompt();
                     self.walk_reply();
                 }
-                NetworkEvent::RemoteEcho(on) => self.remote_echo = on,
+                NetworkEvent::RemoteEcho(on) => {
+                    self.remote_echo = on;
+                    self.login_echo(on);
+                }
                 NetworkEvent::Status(status) => self.status = status,
                 NetworkEvent::Protocol(event) => self.protocol_event(event),
             }
@@ -1025,6 +1150,7 @@ impl Session {
         // After the lines above were checked: a block has already stopped
         // the walk.
         self.continue_walk();
+        self.advance_login();
         any
     }
 
@@ -1035,6 +1161,12 @@ impl Session {
                 continue;
             };
             self.write_log(&text);
+            if self.login.is_some() {
+                let lower = text.to_lowercase();
+                if lower.contains("wrong password") || lower.contains("illegal name") {
+                    self.stop_login(text.trim());
+                }
+            }
             if self.walk.is_some() && muddy::mapper::walk_blocked(&text) {
                 self.stop_walk(text.trim());
             }
@@ -1179,6 +1311,36 @@ fn remember_open_map(path: &Path, map: &SharedMap) {
     OPEN_MAPS.with_borrow_mut(|maps| {
         maps.insert(path.to_path_buf(), Rc::downgrade(map));
     });
+}
+
+/// How long the server must be quiet after its greeting before the name
+/// is sent (it is then waiting for input).
+const LOGIN_QUIET: Duration = Duration::from_millis(600);
+/// Longest wait for any one login step before giving up.
+const LOGIN_STEP_LIMIT: Duration = Duration::from_secs(15);
+
+/// An automatic login in progress: name, then password when the server
+/// hides echo, then Enter when it shows echo again.
+struct Login {
+    name: String,
+    /// Taken out (and so cleared) when sent.
+    password: String,
+    stage: LoginStage,
+    /// When this stage started (or, while waiting to send the name, when
+    /// the server last sent text).
+    since: Instant,
+    /// The server has sent something (its greeting).
+    heard: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginStage {
+    /// Waiting for the greeting to finish before sending the name.
+    WaitForPrompt,
+    /// Name sent; the password goes when the server hides echo.
+    AwaitPassword,
+    /// Password sent; Enter goes when the server shows echo again.
+    AwaitAccepted,
 }
 
 /// A walk sent one step at a time, so it can be stopped: by the Stop

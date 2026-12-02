@@ -25,8 +25,19 @@ pub struct Profile {
     /// Used in addition to the global aliases/triggers (these come first).
     pub aliases: Vec<Alias>,
     pub triggers: Vec<Trigger>,
+    /// Characters that can log in automatically. Their passwords are in
+    /// the OS password vault (see `config::credentials`), not here.
+    pub characters: Vec<Character>,
     /// Side-panel tabs, pop-out windows and status bars for this game.
     pub layout: GameLayout,
+}
+
+/// A character on a profile's server, for automatic login.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Character {
+    /// The name typed at the login prompt.
+    pub name: String,
 }
 
 impl Default for Profile {
@@ -41,6 +52,7 @@ impl Default for Profile {
             tls_accept_any_certificate: false,
             aliases: Vec::new(),
             triggers: Vec::new(),
+            characters: Vec::new(),
             layout: GameLayout::default(),
         }
     }

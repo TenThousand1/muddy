@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use muddy::automation::{Alias, AliasSet, Trigger, TriggerSet};
-use muddy::config::{PanelSide, Profile, Settings};
+use muddy::config::{Character, PanelSide, Profile, Settings};
 use muddy::terminal::{Encoding, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,14 @@ pub struct SettingsWindow {
     selected_profile: usize,
     /// When the Save button last saved, and whether it worked.
     last_save: Option<(Instant, bool)>,
+    /// Whether a character has a saved password, by vault account, looked
+    /// up once rather than every frame.
+    saved_passwords: std::collections::HashMap<String, bool>,
+    /// The character (index in the shown profile) whose password is being
+    /// typed, and what has been typed.
+    password_entry: Option<(usize, String)>,
+    /// What happened to the last password change.
+    password_note: Option<String>,
 }
 
 /// How long "Saved" shows after clicking Save.
@@ -44,6 +52,9 @@ impl Default for SettingsWindow {
             scope: Scope::Global,
             selected_profile: 0,
             last_save: None,
+            saved_passwords: std::collections::HashMap::new(),
+            password_entry: None,
+            password_note: None,
         }
     }
 }
@@ -215,14 +226,126 @@ impl SettingsWindow {
                         ui.end_row();
                     });
                 ui.add_space(8.0);
+                self.characters(ui, profile);
+                ui.add_space(8.0);
                 ui.weak(format!(
                     "{} and {} belong to this profile (edit them in the Aliases/Triggers tabs).",
                     count(profile.aliases.len(), "alias", "aliases"),
                     count(profile.triggers.len(), "trigger", "triggers"),
                 ));
-                ui.weak("Passwords are never stored.");
             });
         });
+    }
+
+    /// The profile's characters and their saved passwords.
+    fn characters(&mut self, ui: &mut egui::Ui, profile: &mut Profile) {
+        use muddy::config::credentials;
+
+        ui.strong("Characters");
+        ui.weak(
+            "Pick one next to the profile when connecting: Muddy sends the name, \
+             the password when asked, then Enter.",
+        );
+        let (host, port) = (profile.host.trim().to_string(), profile.port);
+        let mut remove = None;
+        for (index, character) in profile.characters.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut character.name)
+                        .hint_text("name")
+                        .desired_width(120.0),
+                );
+                let name = character.name.trim().to_string();
+                let usable = !name.is_empty() && !host.is_empty();
+                let account = credentials::account(&host, port, &name);
+                let saved = usable
+                    && *self
+                        .saved_passwords
+                        .entry(account.clone())
+                        .or_insert_with(|| {
+                            matches!(credentials::password(&host, port, &name), Ok(Some(_)))
+                        });
+                match &mut self.password_entry {
+                    Some((editing, typed)) if *editing == index => {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(typed)
+                                .password(true)
+                                .hint_text("password")
+                                .desired_width(120.0),
+                        );
+                        let enter =
+                            field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.button("Save").clicked() || enter) && !typed.is_empty() {
+                            let result = credentials::save_password(&host, port, &name, typed);
+                            typed.clear();
+                            self.password_note = Some(match result {
+                                Ok(()) => format!("Saved {name}'s password in the system vault."),
+                                Err(error) => format!("Not saved: {error}"),
+                            });
+                            self.saved_passwords.remove(&account);
+                            self.password_entry = None;
+                        } else if ui.button("Cancel").clicked() {
+                            self.password_entry = None;
+                        }
+                    }
+                    _ => {
+                        ui.weak(if saved {
+                            "password saved"
+                        } else {
+                            "no password"
+                        });
+                        if ui
+                            .add_enabled(
+                                usable,
+                                egui::Button::new(if saved {
+                                    "Change password"
+                                } else {
+                                    "Set password"
+                                }),
+                            )
+                            .on_disabled_hover_text("Needs a name, and a host on this profile")
+                            .clicked()
+                        {
+                            self.password_entry = Some((index, String::new()));
+                            self.password_note = None;
+                        }
+                        if saved && ui.button("Forget").clicked() {
+                            let result = credentials::forget_password(&host, port, &name);
+                            self.password_note = Some(match result {
+                                Ok(()) => format!("Forgot {name}'s password."),
+                                Err(error) => format!("Could not forget it: {error}"),
+                            });
+                            self.saved_passwords.remove(&account);
+                        }
+                    }
+                }
+                if ui
+                    .button("Remove")
+                    .on_hover_text("Remove this character and forget its saved password")
+                    .clicked()
+                {
+                    remove = Some((index, name, account));
+                }
+            });
+        }
+        if let Some((index, name, account)) = remove {
+            if !name.is_empty() && !host.is_empty() {
+                let _ = credentials::forget_password(&host, port, &name);
+            }
+            self.saved_passwords.remove(&account);
+            profile.characters.remove(index);
+            self.password_entry = None;
+        }
+        if ui.button("Add character").clicked() {
+            profile.characters.push(Character::default());
+        }
+        if let Some(note) = &self.password_note {
+            ui.weak(note);
+        }
+        ui.weak(
+            "Passwords are kept in Windows Credential Manager (or your system keyring \
+             on Linux), never in settings.toml.",
+        );
     }
 
     /// The scope picker shared by the Aliases and Triggers tabs.
