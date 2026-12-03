@@ -684,6 +684,27 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings, profile: Option<&str>) {
                 ui.checkbox(&mut p.charset, "CHARSET");
             });
             ui.end_row();
+
+            ui.label("Windows").on_hover_text("For every profile, not just this tab's");
+            ui.horizontal(|ui| {
+                let saved = settings.saved_window_count();
+                if ui
+                    .add_enabled(saved > 0, egui::Button::new("Reset all windows"))
+                    .on_hover_text(
+                        "Docks every pop-out window back into the side panel and forgets \
+                         where they were, and puts side panel sections back to their \
+                         automatic heights, in every profile. Use it if a pop-out crashes \
+                         Muddy or opens off-screen.",
+                    )
+                    .clicked()
+                {
+                    settings.reset_windows();
+                }
+                if saved == 0 {
+                    ui.weak("Nothing saved.");
+                }
+            });
+            ui.end_row();
         });
     ui.add_space(8.0);
     match muddy::config::config_dir() {

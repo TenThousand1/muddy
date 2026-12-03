@@ -153,6 +153,37 @@ impl Default for PopoutWindow {
     }
 }
 
+/// The smallest a pop-out window may be, in points.
+pub const POPOUT_MIN_SIZE: [f32; 2] = [200.0, 120.0];
+/// The largest saved size a pop-out window is reopened at, in points.
+const POPOUT_MAX_SIZE: f32 = 8192.0;
+/// Saved corners further than this from the desktop origin are not real
+/// places (Windows parks minimized windows near -32000).
+const POPOUT_MAX_OFFSET: f32 = 20000.0;
+
+impl PopoutWindow {
+    /// The saved place and size, made safe to open a window with. A hand-
+    /// edited or corrupt settings file can hold NaN, zero or absurd values,
+    /// and a window opened at those can fail to draw. A bad corner becomes
+    /// `None` (the OS picks); a bad size is clamped or reset.
+    pub fn safe_place(&self) -> (Option<[f32; 2]>, [f32; 2]) {
+        let position = self.position.filter(|p| {
+            p.iter()
+                .all(|v| v.is_finite() && v.abs() < POPOUT_MAX_OFFSET)
+        });
+        let default = PopoutWindow::default().size;
+        let size = [0, 1].map(|i| {
+            let v = self.size[i];
+            if v.is_finite() {
+                v.clamp(POPOUT_MIN_SIZE[i], POPOUT_MAX_SIZE)
+            } else {
+                default[i]
+            }
+        });
+        (position, size)
+    }
+}
+
 impl Default for Appearance {
     fn default() -> Self {
         Self {
@@ -382,6 +413,54 @@ impl Settings {
         layout_in(&mut self.profiles, &mut self.quick_connect_layout, profile)
     }
 
+    /// How many window places are saved across every profile and quick
+    /// connect: pop-out windows plus side panel section heights.
+    pub fn saved_window_count(&self) -> usize {
+        self.profiles
+            .iter()
+            .map(|p| &p.layout)
+            .chain(std::iter::once(&self.quick_connect_layout))
+            .map(|l| l.capture_windows.len() + l.side_section_shares.len())
+            .sum()
+    }
+
+    /// Docks every pop-out window and forgets where all of them were, and
+    /// puts side panel sections back to their automatic heights, in every
+    /// profile and quick connect. The way out when a saved window crashes
+    /// Muddy or opens off-screen; reachable from Settings before connecting.
+    /// Side tabs, hidden bars and bar colors are preferences and stay.
+    pub fn reset_windows(&mut self) {
+        for layout in self
+            .profiles
+            .iter_mut()
+            .map(|p| &mut p.layout)
+            .chain(std::iter::once(&mut self.quick_connect_layout))
+        {
+            layout.capture_windows.clear();
+            layout.side_section_shares.clear();
+        }
+    }
+
+    /// Docks every open pop-out window in every profile and forgets where
+    /// those were, so a window that crashed or hung Muddy is not reopened
+    /// on the next start. Windows already docked keep their places.
+    /// Returns how many were docked.
+    pub fn dock_open_windows(&mut self) -> usize {
+        let mut docked = 0;
+        for layout in self
+            .profiles
+            .iter_mut()
+            .map(|p| &mut p.layout)
+            .chain(std::iter::once(&mut self.quick_connect_layout))
+        {
+            for window in layout.capture_windows.values_mut().filter(|w| w.open) {
+                *window = PopoutWindow::default();
+                docked += 1;
+            }
+        }
+        docked
+    }
+
     /// Settings from before the game layout was per profile kept it in
     /// `[appearance]`, shared by every MUD. That layout was set up for the
     /// MUDs the user already had profiles for, so it goes to each profile
@@ -457,6 +536,37 @@ pub fn logs_dir() -> Option<PathBuf> {
 /// Where the mapper keeps one map file per server.
 pub fn maps_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("maps"))
+}
+
+/// Written while Muddy runs and removed on a clean exit. Still there at
+/// startup means the last run crashed, hung and was killed, or lost power.
+const RUNNING_MARKER: &str = "running";
+
+/// Marks Muddy as running in `dir`. Returns true when the previous run did
+/// not exit cleanly (its marker is still there).
+pub fn mark_running_in(dir: &Path) -> bool {
+    let marker = dir.join(RUNNING_MARKER);
+    let unclean = marker.exists();
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&marker, std::process::id().to_string());
+    unclean
+}
+
+/// Clears the running marker on a clean exit.
+pub fn clear_running_in(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(RUNNING_MARKER));
+}
+
+/// [`mark_running_in`] for the real configuration directory.
+pub fn mark_running() -> bool {
+    config_dir().is_some_and(|dir| mark_running_in(&dir))
+}
+
+/// [`clear_running_in`] for the real configuration directory.
+pub fn clear_running() {
+    if let Some(dir) = config_dir() {
+        clear_running_in(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -626,6 +736,112 @@ host = ""
         // Docking something never popped out does nothing.
         look.set_popped_out("Tells", false);
         assert!(!look.capture_windows.contains_key("Tells"));
+    }
+
+    #[test]
+    fn reset_windows_docks_every_profile_and_keeps_preferences() {
+        let mut settings = Settings::default();
+        for name in ["Haven", "Other"] {
+            settings.profiles.push(Profile {
+                name: name.into(),
+                ..Profile::default()
+            });
+        }
+        let haven = settings.layout_mut(Some("Haven"));
+        haven.set_popped_out("Chat", true);
+        haven.set_popped_out("Map", true);
+        haven.side_section_shares.insert("Map".into(), 0.6);
+        haven.gauge_colors.insert("HP".into(), [200, 0, 0]);
+        haven.hidden_gauges.insert("WILLPOWER".into());
+        settings
+            .layout_mut(Some("Other"))
+            .set_popped_out("Tells", true);
+        settings.layout_mut(None).set_popped_out("Chat", true);
+        let tabs = settings.layout(Some("Haven")).side_tabs.clone();
+        assert_eq!(settings.saved_window_count(), 5);
+
+        settings.reset_windows();
+
+        assert_eq!(settings.saved_window_count(), 0);
+        for profile in [Some("Haven"), Some("Other"), None] {
+            let layout = settings.layout(profile);
+            assert!(layout.capture_windows.is_empty());
+            assert!(layout.side_section_shares.is_empty());
+        }
+        // Preferences are not window places: they stay.
+        let haven = settings.layout(Some("Haven"));
+        assert_eq!(haven.gauge_colors["HP"], [200, 0, 0]);
+        assert!(haven.hidden_gauges.contains("WILLPOWER"));
+        assert_eq!(haven.side_tabs, tabs);
+    }
+
+    #[test]
+    fn running_marker_spots_an_unclean_exit() {
+        let dir = temp_dir("running");
+        // First start: nothing before it.
+        assert!(!mark_running_in(&dir));
+        clear_running_in(&dir);
+        // Clean exit, then start again: still clean.
+        assert!(!mark_running_in(&dir));
+        // No clear (a crash, or killed while hung): the next start sees it.
+        assert!(mark_running_in(&dir));
+        clear_running_in(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn docking_open_windows_after_a_crash() {
+        let mut settings = Settings::default();
+        settings.profiles.push(Profile {
+            name: "Haven".into(),
+            ..Profile::default()
+        });
+        let haven = settings.layout_mut(Some("Haven"));
+        haven.set_popped_out("Chat", true);
+        haven.capture_windows.get_mut("Chat").unwrap().position = Some([4481.0, 778.0]);
+        haven.set_popped_out("Tells", true);
+        haven.set_popped_out("Tells", false);
+        haven.capture_windows.get_mut("Tells").unwrap().position = Some([10.0, 10.0]);
+        settings.layout_mut(None).set_popped_out("Map", true);
+
+        assert_eq!(settings.dock_open_windows(), 2);
+        let haven = settings.layout(Some("Haven"));
+        // The open one is docked and its suspect place forgotten.
+        assert_eq!(haven.capture_windows["Chat"], PopoutWindow::default());
+        // One already docked kept its place.
+        assert_eq!(haven.capture_windows["Tells"].position, Some([10.0, 10.0]));
+        assert!(!settings.layout(None).is_popped_out("Map"));
+        // Nothing left to dock.
+        assert_eq!(settings.dock_open_windows(), 0);
+    }
+
+    #[test]
+    fn safe_place_fixes_bad_saved_values() {
+        let good = PopoutWindow {
+            open: true,
+            position: Some([-1900.0, 40.0]),
+            size: [613.0, 560.0],
+            always_on_top: false,
+        };
+        // A real place on a monitor left of the main one is kept.
+        assert_eq!(good.safe_place(), (Some([-1900.0, 40.0]), [613.0, 560.0]));
+
+        let bad = PopoutWindow {
+            position: Some([-32000.0, -32000.0]),
+            size: [0.0, f32::NAN],
+            ..good.clone()
+        };
+        assert_eq!(bad.safe_place(), (None, [POPOUT_MIN_SIZE[0], 360.0]));
+
+        let huge = PopoutWindow {
+            position: Some([f32::INFINITY, 0.0]),
+            size: [1.0e9, 50.0],
+            ..good
+        };
+        assert_eq!(
+            huge.safe_place(),
+            (None, [POPOUT_MAX_SIZE, POPOUT_MIN_SIZE[1]])
+        );
     }
 
     #[test]

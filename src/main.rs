@@ -10,6 +10,35 @@ use std::thread;
 use tokio::runtime::Builder;
 use tracing_subscriber::EnvFilter;
 
+/// Release builds have no console, so a panic message would vanish. Append
+/// each one, with a backtrace, to `crash.log` in the configuration
+/// directory, then let the default hook run as well.
+fn log_panics_to_file() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = muddy::config::config_dir() {
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            let thread = thread::current();
+            let entry = format!(
+                "=== {} UTC, Muddy {}, thread {} ===\n{info}\n{backtrace}\n\n",
+                muddy::logging::timestamp_now(),
+                env!("CARGO_PKG_VERSION"),
+                thread.name().unwrap_or("unnamed"),
+            );
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("crash.log"))
+            {
+                use std::io::Write;
+                let _ = file.write_all(entry.as_bytes());
+            }
+        }
+        default(info);
+    }));
+}
+
 /// Usage: `muddy [host [port]]`. With a host, connects on startup
 /// (port defaults to 23).
 fn main() -> eframe::Result {
@@ -23,6 +52,7 @@ fn main() -> eframe::Result {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .try_init();
+    log_panics_to_file();
 
     // Keep Tokio alive on its own worker thread while eframe owns the UI thread.
     let (runtime_handle_tx, runtime_handle_rx) = std::sync::mpsc::sync_channel(1);

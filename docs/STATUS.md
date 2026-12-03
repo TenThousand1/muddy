@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
 **Date:** 2026-12-02
-**Current version:** `v0.5.18` (Phase 5 client features, mapper)
+**Current version:** `v0.5.19` (Phase 5 client features, mapper)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,38 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Pop-out windows recover from crashes, resizable side panel sections (`v0.5.19`)
+
+A pop-out window that crashed or hung Muddy was reopened on every start,
+so Muddy crashed again before a profile could be picked. Windows recorded
+one access violation in a module outside Muddy (most likely the graphics
+driver) and two hangs; the exact trigger is not known, so these guard
+against any cause.
+
+- **Side panel sections can be resized:** on a left or right side panel
+  the lines between stacked sections (Status, Map, Chat, other captures)
+  drag up and down; double-click a line for automatic heights. Heights
+  are kept per profile as shares of the panel; sections stop at 40 px.
+
+- **Crash-loop breaker:** a `running` marker in the configuration folder
+  is written at start and removed on a clean exit. If it is still there
+  at the next start (crash, hang and kill, power loss), every open pop-out
+  in every profile is docked and its saved place forgotten, and a notice
+  says so. Windows already docked keep their places.
+- **Reset all windows** (Settings > Input & display > Windows): docks
+  every pop-out and forgets every saved place and side panel section
+  height, in every profile and quick connect. Reachable before connecting.
+  Side tabs, hidden bars and bar colors are preferences and stay.
+- **Saved places are checked before use:** NaN, infinite or far-off
+  corners (beyond 20000 points, e.g. the -32000 Windows uses for minimized
+  windows) let the OS place the window; sizes are clamped to 200x120 up to
+  8192 points. Non-finite places are never saved.
+- **Panics go to `crash.log`** in the configuration folder, with a
+  backtrace, since release builds have no console to print them to. An
+  access violation in a driver is not a panic and still leaves no log.
+- Not done: moving from the OpenGL (glow) renderer to wgpu, the usual fix
+  for multi-window driver crashes on Windows. It is a bigger change.
 
 ### Robustness against hostile servers and broken sync (`v0.5.18`)
 

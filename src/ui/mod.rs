@@ -58,7 +58,29 @@ impl MuddyApp {
         connect_to: Option<(String, String)>,
     ) -> Self {
         grabbable_scroll_bars(&cc.egui_ctx);
-        let loaded = Settings::load();
+        let mut loaded = Settings::load();
+        // A crash or hang last time (the marker survived) may have been a
+        // pop-out window: start with them docked rather than reopen it into
+        // the same crash.
+        if muddy::config::mark_running() {
+            let docked = loaded.settings.dock_open_windows();
+            if docked > 0 {
+                let windows = if docked == 1 {
+                    "the pop-out window was".to_string()
+                } else {
+                    format!("{docked} pop-out windows were")
+                };
+                let note = format!(
+                    "Muddy did not close properly last time, so {windows} docked back \
+                     into the side panel. Pop them out again when you want them."
+                );
+                loaded.warning = Some(match loaded.warning {
+                    Some(earlier) => format!("{earlier} {note}"),
+                    None => note,
+                });
+                let _ = loaded.settings.save();
+            }
+        }
         let mut app = Self {
             runtime,
             ctx: cc.egui_ctx.clone(),
@@ -1237,5 +1259,6 @@ impl eframe::App for MuddyApp {
         if unfinished > 0 {
             tracing::warn!(unfinished, "quit before every map push finished");
         }
+        muddy::config::clear_running();
     }
 }

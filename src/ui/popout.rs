@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use eframe::egui;
 
-use muddy::config::PopoutWindow;
+use muddy::config::{POPOUT_MIN_SIZE, PopoutWindow};
 use muddy::terminal::Terminal;
 
 use super::side_tabs::MAP;
@@ -77,10 +77,11 @@ impl Popouts {
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(title(name, unread))
                 .with_window_level(level)
-                .with_min_inner_size([200.0, 120.0]);
+                .with_min_inner_size(POPOUT_MIN_SIZE);
             if self.created.insert(name.clone()) {
-                builder = builder.with_inner_size(window.size);
-                if let Some(position) = window.position {
+                let (position, size) = window.safe_place();
+                builder = builder.with_inner_size(size);
+                if let Some(position) = position {
                     builder = builder.with_position(position);
                 }
             }
@@ -108,7 +109,13 @@ impl Popouts {
                 focused = has_focus;
                 dock |= close;
                 // Windows parks minimized windows near -32000: never save that.
-                if !minimized && let (Some(outer), Some(inner)) = (outer, inner) {
+                if !minimized
+                    && let (Some(outer), Some(inner)) = (outer, inner)
+                    && outer.min.x.is_finite()
+                    && outer.min.y.is_finite()
+                    && inner.size().x.is_finite()
+                    && inner.size().y.is_finite()
+                {
                     place = Some((outer.min, inner.size()));
                 }
                 egui::TopBottomPanel::top("popout_bar").show(ctx, |ui| {
