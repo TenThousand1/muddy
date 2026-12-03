@@ -119,16 +119,21 @@
                                 Name='muddy.exe'
                                 DiskId='1'
                                 Source='$(var.CargoTargetBinDir)\muddy.exe'
-                                KeyPath='yes'/>
-                            <!-- Start menu entry, with the egui icon. -->
-                            <Shortcut
-                                Id='StartMenuShortcut'
-                                Directory='ProgramMenuFolder'
-                                Name='Muddy'
-                                Description='Play MUDs and other Telnet games'
-                                Target='[#exe0]'
-                                WorkingDirectory='Bin'
-                                Icon='ProductICO'/>
+                                KeyPath='yes'>
+                                <!--
+                                  Start menu entry, with the egui icon. Advertised
+                                  (tied to this file), which is what a per-machine
+                                  install's validation (ICE43/ICE57) accepts.
+                                -->
+                                <Shortcut
+                                    Id='StartMenuShortcut'
+                                    Directory='ProgramMenuFolder'
+                                    Name='Muddy'
+                                    Description='Play MUDs and other Telnet games'
+                                    WorkingDirectory='Bin'
+                                    Icon='ProductICO'
+                                    Advertise='yes'/>
+                            </File>
                         </Component>
                     </Directory>
                 </Directory>
