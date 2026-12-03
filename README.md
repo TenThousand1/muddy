@@ -125,7 +125,9 @@ console for log messages; release builds on Windows do not show logs.
   Start menu entry. The installer is defined in `wix/main.wxs`.
 
 The Packages workflow builds both on every `v*` tag (or by hand from the
-Actions tab) and attaches them to the run. Packaging files (desktop entry,
+Actions tab) and attaches them to the run. On a tag it also attaches them
+to that tag's GitHub release, creating the release (notes from the tagged
+commit's message) if there is none yet. Packaging files (desktop entry,
 icons) are in `packaging/`; the icon is egui's default for now.
 
 ### Settings, profiles, aliases and triggers

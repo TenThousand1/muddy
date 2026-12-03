@@ -2,7 +2,8 @@ name: Packages
 
 # Builds the installers: a .deb for Debian/Ubuntu and an .msi for Windows.
 # Runs on version tags (v0.5.19, ...) and by hand from the Actions tab; the
-# files are attached to the run as artifacts (nothing is published).
+# files are attached to the run as artifacts. On a tag they are also
+# attached to the GitHub release for it, which is created if missing.
 
 on:
   push:
@@ -63,3 +64,30 @@ jobs:
           name: muddy-msi
           path: target/wix/*.msi
           if-no-files-found: error
+
+  release:
+    name: Attach to the GitHub release
+    needs: [deb, msi]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Create the release if needed, then upload the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l installers
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            # Notes: the tagged commit's message, without the trailers.
+            git log -1 --format=%B HEAD | grep -v '^Co-Authored-By:' > notes.md
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+          fi
+          # --clobber: re-running the workflow replaces the files.
+          gh release upload "$TAG" installers/* --clobber
