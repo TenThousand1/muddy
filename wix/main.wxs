@@ -131,7 +131,7 @@
                                     Name='Muddy'
                                     Description='Play MUDs and other Telnet games'
                                     WorkingDirectory='Bin'
-                                    Icon='ProductICO'
+                                    Icon='ProductIcon.exe'
                                     Advertise='yes'/>
                             </File>
                         </Component>
@@ -177,8 +177,10 @@
           The product icon is the graphic that appears in the Add/Remove
           Programs control panel for the application.
         -->
-        <Icon Id='ProductICO' SourceFile='packaging\windows\muddy.ico'/>
-        <Property Id='ARPPRODUCTICON' Value='ProductICO' />
+        <!-- The Id ends in .exe because the advertised shortcut is tied to
+             muddy.exe (ICE50); the file itself is an .ico. -->
+        <Icon Id='ProductIcon.exe' SourceFile='packaging\windows\muddy.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='ProductIcon.exe' />
 
         <Property Id='ARPHELPLINK' Value='https://github.com/TenThousand1/muddy'/>
         
