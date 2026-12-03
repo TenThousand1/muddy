@@ -752,6 +752,7 @@ impl MuddyApp {
         let shown_tabs = &mut look.side_tabs;
         let popped = &mut look.capture_windows;
         let section_shares = &mut look.side_section_shares;
+        let width_shares = &mut look.side_section_width_shares;
         // One view per capture panel, so a right-click menu opens only once.
         let views = &mut self.side_views;
         views.retain(|name, _| captures.contains(name));
@@ -842,30 +843,46 @@ impl MuddyApp {
                     } else {
                         0.0
                     };
-                    let each = ((total - status_width - gap * (sections - 1) as f32)
-                        / captures.len() as f32)
-                        .max(0.0);
-                    ui.horizontal_top(|ui| {
-                        if show_status && !at_end {
-                            fixed_block(ui, egui::vec2(status_width, height), |ui| {
-                                status(ui, true, false)
-                            });
-                            ui.separator();
-                        }
-                        for (index, name) in captures.iter().enumerate() {
-                            if index > 0 {
-                                ui.separator();
+                    let room = (total - gap * (sections - 1) as f32).max(0.0);
+                    let status_width = status_width.min(room);
+                    let each = ((room - status_width) / captures.len() as f32).max(0.0);
+                    let order = side_order(&captures, show_status, at_end);
+                    let defaults: Vec<f32> = order
+                        .iter()
+                        .map(|name| {
+                            if name == side_tabs::STATUS {
+                                status_width
+                            } else {
+                                each
                             }
-                            fixed_block(ui, egui::vec2(each, height), |ui| capture(ui, name));
-                        }
-                        if show_status && at_end {
-                            ui.separator();
-                            let width = ui.available_width();
-                            fixed_block(ui, egui::vec2(width, height), |ui| {
-                                status(ui, true, false)
-                            });
+                        })
+                        .collect();
+                    let shares = side_split::shares(ui, "width", width_shares);
+                    let mut widths = side_split::heights(&order, &defaults, &shares, room);
+                    let mut change = side_split::Change::None;
+                    ui.horizontal_top(|ui| {
+                        for (index, name) in order.iter().enumerate() {
+                            if index > 0 {
+                                match side_split::divider(ui, index, false) {
+                                    side_split::Divider::Dragged(delta) => {
+                                        side_split::drag(&mut widths, index - 1, delta);
+                                        change = side_split::Change::Moved;
+                                    }
+                                    side_split::Divider::Reset => {
+                                        change = side_split::Change::Reset;
+                                    }
+                                    side_split::Divider::Idle => {}
+                                }
+                            }
+                            let size = egui::vec2(widths[index], height);
+                            if name == side_tabs::STATUS {
+                                fixed_block(ui, size, |ui| status(ui, true, false));
+                            } else {
+                                fixed_block(ui, size, |ui| capture(ui, name));
+                            }
                         }
                     });
+                    side_split::settle(ui, "width", change, &order, &widths, room, width_shares);
                 } else {
                     // Left/right side: sections stacked, with a divider
                     // between each pair that can be dragged. Until one is,
@@ -886,11 +903,7 @@ impl MuddyApp {
                         0.0
                     };
                     let each = ((room - status_height) / captures.len() as f32).max(0.0);
-                    let mut order = captures.clone();
-                    if show_status {
-                        let at = if at_end { order.len() } else { 0 };
-                        order.insert(at, side_tabs::STATUS.to_string());
-                    }
+                    let order = side_order(&captures, show_status, at_end);
                     let defaults: Vec<f32> = order
                         .iter()
                         .map(|name| {
@@ -901,18 +914,18 @@ impl MuddyApp {
                             }
                         })
                         .collect();
-                    let mut heights = side_split::heights(&order, &defaults, section_shares, room);
-                    let mut moved = false;
-                    let mut reset = false;
+                    let shares = side_split::shares(ui, "height", section_shares);
+                    let mut heights = side_split::heights(&order, &defaults, &shares, room);
+                    let mut change = side_split::Change::None;
                     let mut measured = None;
                     for (index, name) in order.iter().enumerate() {
                         if index > 0 {
-                            match side_split::divider(ui, index) {
+                            match side_split::divider(ui, index, true) {
                                 side_split::Divider::Dragged(delta) => {
                                     side_split::drag(&mut heights, index - 1, delta);
-                                    moved = true;
+                                    change = side_split::Change::Moved;
                                 }
-                                side_split::Divider::Reset => reset = true,
+                                side_split::Divider::Reset => change = side_split::Change::Reset,
                                 side_split::Divider::Idle => {}
                             }
                         }
@@ -923,15 +936,15 @@ impl MuddyApp {
                             fixed_block(ui, size, |ui| capture(ui, name));
                         }
                     }
-                    if reset {
-                        for name in &order {
-                            section_shares.remove(name);
-                        }
-                        ui.ctx().request_repaint();
-                    } else if moved {
-                        side_split::remember(&order, &heights, room, section_shares);
-                        ui.ctx().request_repaint();
-                    }
+                    side_split::settle(
+                        ui,
+                        "height",
+                        change,
+                        &order,
+                        &heights,
+                        room,
+                        section_shares,
+                    );
                     if let Some(measured) = measured
                         && (measured - wanted).abs() > 0.5
                     {
@@ -1042,6 +1055,17 @@ fn grabbable_scroll_bars(ctx: &egui::Context) {
         scroll.bar_width *= SCROLLBAR_SCALE;
         scroll.handle_min_length *= SCROLLBAR_SCALE;
     });
+}
+
+/// The side panel's sections in order: the docked panels, with Status first
+/// or, in a bottom/right corner (`at_end`), last.
+fn side_order(captures: &[String], show_status: bool, at_end: bool) -> Vec<String> {
+    let mut order = captures.to_vec();
+    if show_status {
+        let at = if at_end { order.len() } else { 0 };
+        order.insert(at, side_tabs::STATUS.to_string());
+    }
+    order
 }
 
 /// Runs `add` in a block of exactly `size` at the cursor, so content that

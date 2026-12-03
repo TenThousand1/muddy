@@ -82,6 +82,9 @@ pub struct GameLayout {
     /// `Map`, `Chat`, ...) was dragged to, from 0 to 1. Sections never
     /// dragged are left out and get their automatic height.
     pub side_section_shares: BTreeMap<String, f32>,
+    /// The same for sections side by side on a top/bottom side panel:
+    /// share of its width, kept apart because widths and heights differ.
+    pub side_section_width_shares: BTreeMap<String, f32>,
 }
 
 impl Default for GameLayout {
@@ -92,6 +95,7 @@ impl Default for GameLayout {
             gauge_colors: BTreeMap::new(),
             capture_windows: BTreeMap::new(),
             side_section_shares: BTreeMap::new(),
+            side_section_width_shares: BTreeMap::new(),
         }
     }
 }
@@ -414,18 +418,22 @@ impl Settings {
     }
 
     /// How many window places are saved across every profile and quick
-    /// connect: pop-out windows plus side panel section heights.
+    /// connect: pop-out windows plus side panel section sizes.
     pub fn saved_window_count(&self) -> usize {
         self.profiles
             .iter()
             .map(|p| &p.layout)
             .chain(std::iter::once(&self.quick_connect_layout))
-            .map(|l| l.capture_windows.len() + l.side_section_shares.len())
+            .map(|l| {
+                l.capture_windows.len()
+                    + l.side_section_shares.len()
+                    + l.side_section_width_shares.len()
+            })
             .sum()
     }
 
     /// Docks every pop-out window and forgets where all of them were, and
-    /// puts side panel sections back to their automatic heights, in every
+    /// puts side panel sections back to their automatic sizes, in every
     /// profile and quick connect. The way out when a saved window crashes
     /// Muddy or opens off-screen; reachable from Settings before connecting.
     /// Side tabs, hidden bars and bar colors are preferences and stay.
@@ -438,6 +446,7 @@ impl Settings {
         {
             layout.capture_windows.clear();
             layout.side_section_shares.clear();
+            layout.side_section_width_shares.clear();
         }
     }
 
@@ -482,6 +491,7 @@ impl Settings {
             gauge_colors: look.old_gauge_colors.take().unwrap_or_default(),
             capture_windows: look.old_capture_windows.take().unwrap_or_default(),
             side_section_shares: BTreeMap::new(),
+            side_section_width_shares: BTreeMap::new(),
         };
         for profile in &mut self.profiles {
             if !profile.host.trim().is_empty() && profile.layout == GameLayout::default() {
@@ -751,6 +761,7 @@ host = ""
         game.set_popped_out("Chat", true);
         game.set_popped_out("Map", true);
         game.side_section_shares.insert("Map".into(), 0.6);
+        game.side_section_width_shares.insert("Chat".into(), 0.4);
         game.gauge_colors.insert("HP".into(), [200, 0, 0]);
         game.hidden_gauges.insert("WILLPOWER".into());
         settings
@@ -758,7 +769,7 @@ host = ""
             .set_popped_out("Tells", true);
         settings.layout_mut(None).set_popped_out("Chat", true);
         let tabs = settings.layout(Some("Midgaard")).side_tabs.clone();
-        assert_eq!(settings.saved_window_count(), 5);
+        assert_eq!(settings.saved_window_count(), 6);
 
         settings.reset_windows();
 
@@ -767,6 +778,7 @@ host = ""
             let layout = settings.layout(profile);
             assert!(layout.capture_windows.is_empty());
             assert!(layout.side_section_shares.is_empty());
+            assert!(layout.side_section_width_shares.is_empty());
         }
         // Preferences are not window places: they stay.
         let game = settings.layout(Some("Midgaard"));

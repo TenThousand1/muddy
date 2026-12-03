@@ -1,5 +1,11 @@
-//! Heights of the sections stacked in a left/right side panel (status, map,
-//! capture panels), and the dividers dragged between them to change them.
+//! Sizes of the sections in a side panel (status, map, capture panels):
+//! heights when stacked on a left/right panel, widths side by side on a
+//! top/bottom one, and the dividers dragged between them to change them.
+//!
+//! While a divider is being dragged the new shares live in egui's memory,
+//! and reach the settings only when it is let go: the layout is part of
+//! the profile, and a profile change rebuilds every session's aliases and
+//! triggers, which is too much to do on every frame of a drag.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +14,7 @@ use eframe::egui;
 /// The smallest a section can be dragged to, so it stays grabbable.
 pub const MIN_HEIGHT: f32 = 40.0;
 
-/// Height of a divider's drawn line area (the same as `ui.separator()`).
+/// Thickness of a divider's drawn line area (the same as `ui.separator()`).
 const DIVIDER_HEIGHT: f32 = 6.0;
 
 /// Heights for `names`, filling `room` exactly. A section the user dragged
@@ -74,23 +80,36 @@ pub enum Divider {
     Reset,
 }
 
-/// A full-width line between two sections that can be dragged up and down.
-/// It takes the same room as `ui.separator()`, but the gaps around it can
-/// be grabbed too, so it is not a 1 px target.
-pub fn divider(ui: &mut egui::Ui, index: usize) -> Divider {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, DIVIDER_HEIGHT), egui::Sense::hover());
-    let grab = rect.expand2(egui::vec2(0.0, ui.spacing().item_spacing.y));
+/// A line between two sections that can be dragged: up and down between
+/// `stacked` sections (a full-width line), else left and right (a
+/// full-height one). It takes the same room as `ui.separator()`, but the
+/// gaps around it can be grabbed too, so it is not a 1 px target.
+pub fn divider(ui: &mut egui::Ui, index: usize, stacked: bool) -> Divider {
+    let gap = ui.spacing().item_spacing;
+    let (size, grow, cursor) = if stacked {
+        (
+            egui::vec2(ui.available_width(), DIVIDER_HEIGHT),
+            egui::vec2(0.0, gap.y),
+            egui::CursorIcon::ResizeVertical,
+        )
+    } else {
+        (
+            egui::vec2(DIVIDER_HEIGHT, ui.available_height()),
+            egui::vec2(gap.x, 0.0),
+            egui::CursorIcon::ResizeHorizontal,
+        )
+    };
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let response = ui
         .interact(
-            grab,
+            rect.expand2(grow),
             ui.id().with(("side_divider", index)),
             egui::Sense::click_and_drag(),
         )
-        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_cursor(cursor)
         .on_hover_text("Drag to resize. Double-click to reset.");
     if response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        ui.ctx().set_cursor_icon(cursor);
     }
     let visuals = ui.visuals();
     let stroke = if response.hovered() || response.dragged() {
@@ -98,13 +117,78 @@ pub fn divider(ui: &mut egui::Ui, index: usize) -> Divider {
     } else {
         visuals.widgets.noninteractive.bg_stroke
     };
-    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    if stacked {
+        ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    } else {
+        ui.painter().vline(rect.center().x, rect.y_range(), stroke);
+    }
     if response.double_clicked() {
         Divider::Reset
     } else if response.dragged() {
-        Divider::Dragged(response.drag_delta().y)
+        let delta = response.drag_delta();
+        Divider::Dragged(if stacked { delta.y } else { delta.x })
     } else {
         Divider::Idle
+    }
+}
+
+/// Where a drag's shares are kept until it is let go.
+fn live_id(key: &str) -> egui::Id {
+    egui::Id::new(("side_split_live", key))
+}
+
+/// The shares to lay out with: those of a drag going on under `key`, else
+/// the `saved` ones.
+pub fn shares(ui: &egui::Ui, key: &str, saved: &BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    ui.data(|d| d.get_temp(live_id(key)))
+        .unwrap_or_else(|| saved.clone())
+}
+
+/// What the dividers did this frame, for [`settle`].
+#[derive(Default, PartialEq)]
+pub enum Change {
+    #[default]
+    None,
+    Moved,
+    Reset,
+}
+
+/// Applies this frame's divider `change` to `sizes` of `names` in `room`:
+/// while dragging, the shares are kept in egui memory under `key`; once
+/// the mouse button is up they go into `saved`. A reset forgets the
+/// sections' saved shares.
+pub fn settle(
+    ui: &egui::Ui,
+    key: &str,
+    change: Change,
+    names: &[String],
+    sizes: &[f32],
+    room: f32,
+    saved: &mut BTreeMap<String, f32>,
+) {
+    let id = live_id(key);
+    match change {
+        Change::Reset => {
+            ui.data_mut(|d| d.remove::<BTreeMap<String, f32>>(id));
+            for name in names {
+                saved.remove(name);
+            }
+            ui.ctx().request_repaint();
+        }
+        Change::Moved => {
+            let mut live = shares(ui, key, saved);
+            remember(names, sizes, room, &mut live);
+            ui.data_mut(|d| d.insert_temp(id, live));
+            ui.ctx().request_repaint();
+        }
+        // Let go (or the section dragged went away mid-drag): save.
+        Change::None => {
+            if !ui.ctx().input(|i| i.pointer.any_down())
+                && let Some(live) = ui.data_mut(|d| d.remove_temp::<BTreeMap<String, f32>>(id))
+            {
+                *saved = live;
+            }
+        }
     }
 }
 
