@@ -114,6 +114,20 @@ to update. On Windows, release builds are a GUI app: no console window,
 and `muddy` returns the terminal at once. Debug builds (`cargo run`) keep a
 console for log messages; release builds on Windows do not show logs.
 
+### Installers
+
+- **Debian/Ubuntu (.deb):** `cargo install cargo-deb`, then `cargo deb`
+  builds `target/debian/muddy_<version>-1_amd64.deb`. Install it with
+  `sudo apt install ./target/debian/muddy_<version>-1_amd64.deb`; Muddy
+  then shows in the app launcher.
+- **Windows (.msi):** needs WiX Toolset 3 and `cargo install cargo-wix`;
+  `cargo wix` builds `target\wix\muddy-<version>-x86_64.msi`, which adds a
+  Start menu entry. The installer is defined in `wix/main.wxs`.
+
+The Packages workflow builds both on every `v*` tag (or by hand from the
+Actions tab) and attaches them to the run. Packaging files (desktop entry,
+icons) are in `packaging/`; the icon is egui's default for now.
+
 ### Settings, profiles, aliases and triggers
 
 Open **Settings** in the menu bar. Settings are saved automatically to

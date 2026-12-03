@@ -76,6 +76,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Muddy")
+            // Matches the installed muddy.desktop, so Linux desktops show
+            // its icon and group the windows under it.
+            .with_app_id("muddy")
             .with_inner_size([1000.0, 700.0]),
         ..Default::default()
     };

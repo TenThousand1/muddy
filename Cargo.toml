@@ -34,3 +34,28 @@ keyring = { version = "3.6", default-features = false, features = ["windows-nati
 
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "crypto"] }
+
+# `cargo deb` builds target/debian/muddy_<version>-1_amd64.deb.
+[package.metadata.deb]
+maintainer = "Miles Napue <miles.a.napue@gmail.com>"
+copyright = "Miles Napue"
+section = "games"
+priority = "optional"
+# $auto covers what the binary links to; the window system and OpenGL
+# libraries are loaded at run time (winit, glutin), so they are listed here.
+depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libx11-6, libxcursor1, libxi6, libxrandr2"
+extended-description = """\
+Muddy is a client for MUDs and other Telnet games: ANSI colour, MCCP \
+compression, GMCP status bars, aliases, triggers, capture panels and an \
+automatic mapper."""
+assets = [
+    ["target/release/muddy", "usr/bin/", "755"],
+    ["packaging/linux/muddy.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/muddy.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["README.md", "usr/share/doc/muddy/", "644"],
+]
+
+# `cargo wix` (Windows, WiX Toolset 3) builds target/wix/muddy-<version>-x86_64.msi
+# from wix/main.wxs.
+[package.metadata.wix]
+eula = false

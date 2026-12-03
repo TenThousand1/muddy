@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Muddy
+GenericName=MUD Client
+Comment=Play MUDs and other Telnet games
+Exec=/usr/bin/muddy
+Icon=muddy
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=MUD;Telnet;MUSH;MOO;
+StartupWMClass=muddy
