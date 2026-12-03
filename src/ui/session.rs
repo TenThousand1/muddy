@@ -845,8 +845,8 @@ impl Session {
         self.send_player(&step, echo);
     }
 
-    /// The server answered (a prompt, or GMCP vitals, which servers like
-    /// HavenMUD send with every prompt). The next step goes out in
+    /// The server answered (a prompt, or GMCP vitals, which many servers
+    /// send with every prompt). The next step goes out in
     /// `continue_walk`, after the reply's lines were checked for a block.
     fn walk_reply(&mut self) {
         if self.walk.is_some() {
@@ -1285,7 +1285,7 @@ impl Session {
                         .apply_room_info(&mut self.cursor, &message.data);
                     self.map_touched();
                 }
-                // Sent with every prompt by HavenMUD and others: the
+                // Sent with every prompt by many servers: the
                 // server has answered the last walk step.
                 if message.package.eq_ignore_ascii_case("Char.Vitals") {
                     self.walk_reply();

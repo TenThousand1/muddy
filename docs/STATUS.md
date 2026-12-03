@@ -128,21 +128,21 @@ computer before it syncs a map with folders.
   `settings.toml`, logs, route recordings or map sync.
 - On connect: the name is sent once the greeting has been quiet for
   0.6 s; the password only when the server then hides echo; Enter when
-  it shows echo again (HavenMUD's "Hit Return" after the password). The
+  it shows echo again (the test server's "Hit Return" after the password). The
   password is never echoed or logged. Stops on "Wrong password" or
   "Illegal name", when you type anything, on disconnect, or after 15 s
   without the next step.
 
 Validation: vault round trip checked against Windows Credential Manager
 (save, read, forget a throwaway entry); test for the vault account names;
-all tests pass; clippy and rustfmt clean. Logged in to HavenMUD by the user;
+all tests pass; clippy and rustfmt clean. Logged in to the test server by the user;
 not yet built on Linux (CI will).
 
 ### Walks can be stopped (`v0.5.15`)
 
 - Click-to-walk, Locations Go and typed speedwalks are sent **one step
   at a time**: the next step goes when the server answers the last (a
-  GA/EOR prompt, or GMCP `Char.Vitals`, which HavenMUD sends with every
+  GA/EOR prompt, or GMCP `Char.Vitals`, which the test server sends with every
   prompt), or after 1.5 s without an answer. Unsent steps stay in Muddy.
 - A walk stops, dropping the steps not yet sent, on the Map tab's
   **Stop** button (shown with "Walking to X: n of m"), on **Escape**, when
@@ -154,7 +154,7 @@ not yet built on Linux (CI will).
 
 Validation: test for the blocking messages; all tests pass; clippy and
 rustfmt clean. Not yet tried in the running app. With a MUD prompt
-switched off, HavenMUD sends no vitals, so walks fall back to one step per
+switched off, the test server sends no vitals, so walks fall back to one step per
 1.5 s.
 
 ### Map sync between computers, map legend (`v0.5.14`)
@@ -194,7 +194,7 @@ through a local bare repository; all tests pass; clippy and rustfmt clean.
   walked: `.2s6e3n`. Aliases can produce them. Sent through the same spam
   guard as map walks. Anything else starting with `.` is sent as typed.
 - **Import directions** on the Map tab: paste a directions help page
-  (`(5-15) Haven Lake - 2s6e3n`, `Name:` then a speedwalk line, `- ...`
+  (`(5-15) Moonlit Lake - 2s6e3n`, `Name:` then a speedwalk line, `- ...`
   continuation lines). Each route becomes a location starting with
   `recall`, or, when its speedwalk starts with `[Somewhere]`, starting
   there with a "Starts at" note. Level ranges go into the note. Preview
@@ -203,7 +203,7 @@ through a local bare repository; all tests pass; clippy and rustfmt clean.
   route editor).
 
 Validation: 6 new tests (speedwalk syntax and errors, typed prefix, a
-whole directions page); a real HavenMUD directions page imported 23 of 23
+whole directions page); a real directions page imported 23 of 23
 routes. All tests pass; clippy and rustfmt clean.
 
 ### No console window on Windows (`v0.5.12`)
@@ -254,7 +254,7 @@ tests pass; clippy and rustfmt clean.
 - New library module `src/mapper/`: every GMCP `Room.Info` is stored by
   room number with name, area, terrain (`environment` or `terrain`) and
   exits. Short directions (`n`, `se`, `u`) are normalized; numbers may
-  arrive as strings (IRE/Aardwolf style as well as HavenMUD).
+  arrive as strings (IRE/Aardwolf style as well as the test server).
 - **Layout as we walk:** a new room is placed one grid step from the room
   we came from, in the exit's direction (`up`/`down` change level). If
   that exit is unknown (closed door), the new room's exit back is used;
@@ -281,7 +281,7 @@ clippy and rustfmt clean.
 - A **Map** tab joins Status and the capture panels in the side panel once
   a room is known; it toggles and stacks like the others (not poppable yet).
 - Draws the player's level: rooms as squares colored by terrain (all of
-  HavenMUD's terrain names have their own color; other MUDs' names match
+  The test server's terrain names have their own color; other MUDs' names match
   by word, e.g. `jungle` as forest), exit lines, stubs for exits to rooms
   not visited yet, dimmer lines for bent paths. Up/down exits show as
   small triangles, other exits (`in`, portals) as a dot, notes as a yellow
@@ -292,7 +292,7 @@ clippy and rustfmt clean.
 - Hover a room for its name, number, area, terrain, exits and note; rooms
   sharing a square are all listed.
 - `examples/demo_server.rs` now has eight rooms to walk (`n`, `e`, `d`...):
-  two extra levels, a bent path and several terrains, sent as Haven-style
+  two extra levels, a bent path and several terrains, sent as ROM-style
   `Room.Info`.
 
 - **Locations from the Map tab:** `Record route` keeps every command the
@@ -330,7 +330,7 @@ clippy and rustfmt clean.
   exit is learned from the new room's way back.
 - Room tooltips list learned doors.
 - **Spam guard:** ROM-family servers force `quit` after the same input
-  line 25 times in a row (HavenMUD exempts movement; stock ROM does not).
+  line 25 times in a row (the test server exempts movement; stock ROM does not).
   Walks and Locations send a repeated direction in alternating spellings
   (`north`, `n`, `north`...), which resets the server's count, and refuse
   a route that would still repeat one line `REPEAT_LIMIT` (20) times.
@@ -367,7 +367,7 @@ rustfmt clean. Not yet looked at in the running app.
   height minus the measured tab row.
 
 Validation: 225 tests pass (word picking, pattern guessing against real
-HavenMUD lines, tag capture, docking keeps place, title counts, settings
+Test-server lines, tag capture, docking keeps place, title counts, settings
 round-trip); clippy clean. Released after a click-around in the GUI by
 the user; window placement across monitors with different scaling is the
 least-tested part.

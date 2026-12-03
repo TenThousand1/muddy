@@ -543,7 +543,7 @@ impl MapView {
             .show(ctx, |ui| {
                 ui.label(
                     "Paste a directions help page. Each line like \
-                     \"(5-15) Haven Lake - 2s6e3n\" becomes a location in the folder \
+                     \"(5-15) Moonlit Lake - 2s6e3n\" becomes a location in the folder \
                      below; one starting \"[Somewhere]\" starts there instead.",
                 );
                 egui::ScrollArea::vertical()
@@ -555,7 +555,7 @@ impl MapView {
                                 .desired_rows(10)
                                 .desired_width(f32::INFINITY)
                                 .font(egui::TextStyle::Monospace)
-                                .hint_text("(5-15)  Haven Lake  - 2s6e3n"),
+                                .hint_text("(5-15)  Moonlit Lake  - 2s6e3n"),
                         );
                     });
                 egui::Grid::new("import_options")
@@ -724,7 +724,7 @@ impl MapView {
                     .on_hover_text(sent);
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.route_name)
-                        .hint_text("Name, e.g. Haven Lake")
+                        .hint_text("Name, e.g. Moonlit Lake")
                         .desired_width(140.0),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1012,8 +1012,8 @@ mod tests {
     use super::terrain_color;
 
     #[test]
-    fn haven_terrains_have_their_own_colors() {
-        // Every name HavenMUD sends, except "unknown", gets a distinct color.
+    fn known_terrains_have_their_own_colors() {
+        // Every known terrain name, except "unknown", gets a distinct color.
         let names = [
             "indoors",
             "city",

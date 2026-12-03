@@ -395,15 +395,15 @@ mod tests {
     fn finds_every_machines_file_for_a_server() {
         let dir = temp_dir("files");
         for name in [
-            "havenmud.net_2000.desktop.json",
-            "havenmud.net_2000.laptop.json",
-            "havenmud.net_2000.json",
+            "mud.example.com_2000.desktop.json",
+            "mud.example.com_2000.laptop.json",
+            "mud.example.com_2000.json",
             "other.org_4000.desktop.json",
             "README.md",
         ] {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
-        let files = server_files(&dir, "HavenMud.net", 2000, "laptop");
+        let files = server_files(&dir, "Mud.Example.com", 2000, "laptop");
         let names: Vec<String> = files
             .iter()
             .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
@@ -411,13 +411,13 @@ mod tests {
         assert_eq!(
             names,
             [
-                "havenmud.net_2000.laptop.json",
-                "havenmud.net_2000.desktop.json"
+                "mud.example.com_2000.laptop.json",
+                "mud.example.com_2000.desktop.json"
             ]
         );
         // A machine that has not saved yet still gets its own file first.
-        let files = server_files(&dir, "havenmud.net", 2000, "newbox");
-        assert!(files[0].ends_with("havenmud.net_2000.newbox.json"));
+        let files = server_files(&dir, "mud.example.com", 2000, "newbox");
+        assert!(files[0].ends_with("mud.example.com_2000.newbox.json"));
         assert_eq!(files.len(), 3);
         std::fs::remove_dir_all(dir).ok();
     }

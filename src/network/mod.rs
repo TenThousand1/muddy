@@ -478,8 +478,8 @@ mod tests {
 
     #[test]
     fn timeout_mentions_firewall_and_address() {
-        let message = timeout_message("havenmud.net:2000");
-        assert!(message.contains("havenmud.net:2000"));
+        let message = timeout_message("mud.example.com:2000");
+        assert!(message.contains("mud.example.com:2000"));
         assert!(message.contains("15 seconds"));
         assert!(message.contains("firewall or proxy"));
         assert_eq!(

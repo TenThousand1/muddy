@@ -964,7 +964,7 @@ pub fn direction_offset(direction: &str) -> Option<(i32, i32, i32)> {
 
 /// Whether a line from the server means a walk cannot go on: the way is
 /// blocked, shut, or the player is fighting or worn out. These are the
-/// ROM-family messages (HavenMUD's among them).
+/// ROM-family messages.
 pub fn walk_blocked(line: &str) -> bool {
     const BLOCKERS: [&str; 10] = [
         "alas, you cannot go that way",
@@ -1160,12 +1160,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A `Room.Info` the way Haven of the Embraced sends it.
-    fn haven(num: i64, name: &str, exits: Value) -> Value {
+    /// A `Room.Info` the way a ROM-family server sends it.
+    fn room_info(num: i64, name: &str, exits: Value) -> Value {
         json!({
             "num": num,
             "name": name,
-            "area": "Haven",
+            "area": "Midgaard",
             "environment": "city",
             "exits": exits,
         })
@@ -1175,11 +1175,11 @@ mod tests {
     fn first_room_starts_at_the_origin() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        let update = map.apply_room_info(&mut at, &haven(701, "Temple", json!({"south": 702})));
+        let update = map.apply_room_info(&mut at, &room_info(701, "Temple", json!({"south": 702})));
         assert_eq!(update, Some(RoomUpdate::New(701)));
         let room = map.current(&at).unwrap();
         assert_eq!(room.name, "Temple");
-        assert_eq!(room.area, "Haven");
+        assert_eq!(room.area, "Midgaard");
         assert_eq!(room.environment, "city");
         assert_eq!(room.exits.get("south"), Some(&702));
         assert_eq!(room.position, Position::default());
@@ -1190,15 +1190,15 @@ mod tests {
     fn walking_places_rooms_in_the_direction_taken() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2, "up": 3})));
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1, "east": 4})));
-        map.apply_room_info(&mut at, &haven(4, "C", json!({"west": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2, "up": 3})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1, "east": 4})));
+        map.apply_room_info(&mut at, &room_info(4, "C", json!({"west": 2})));
         assert_eq!(map.room(2).unwrap().position, Position { x: 0, y: 1, z: 0 });
         assert_eq!(map.room(4).unwrap().position, Position { x: 1, y: 1, z: 0 });
         // Back to 1 and up: a new level.
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1, "east": 4})));
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2, "up": 3})));
-        map.apply_room_info(&mut at, &haven(3, "Loft", json!({"down": 1})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1, "east": 4})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2, "up": 3})));
+        map.apply_room_info(&mut at, &room_info(3, "Loft", json!({"down": 1})));
         assert_eq!(map.room(3).unwrap().position, Position { x: 0, y: 0, z: 1 });
     }
 
@@ -1208,8 +1208,8 @@ mod tests {
         // the new room's exit back to it does.
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(10, "Hall", json!({})));
-        map.apply_room_info(&mut at, &haven(11, "Closet", json!({"west": 10})));
+        map.apply_room_info(&mut at, &room_info(10, "Hall", json!({})));
+        map.apply_room_info(&mut at, &room_info(11, "Closet", json!({"west": 10})));
         assert_eq!(
             map.room(11).unwrap().position,
             Position { x: 1, y: 0, z: 0 }
@@ -1220,11 +1220,11 @@ mod tests {
     fn a_known_room_keeps_its_place() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1})));
         // Arriving at 2 from somewhere unrelated does not move it.
-        map.apply_room_info(&mut at, &haven(99, "Elsewhere", json!({})));
-        let update = map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1})));
+        map.apply_room_info(&mut at, &room_info(99, "Elsewhere", json!({})));
+        let update = map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1})));
         assert_eq!(update, Some(RoomUpdate::Known(2)));
         assert_eq!(map.room(2).unwrap().position, Position { x: 0, y: 1, z: 0 });
     }
@@ -1233,9 +1233,9 @@ mod tests {
     fn exits_are_merged_never_dropped() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2, "east": 3})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2, "east": 3})));
         // The east door is now closed, so the server leaves it out.
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         let exits = &map.room(1).unwrap().exits;
         assert_eq!(exits.get("east"), Some(&3));
         assert_eq!(exits.len(), 2);
@@ -1247,12 +1247,12 @@ mod tests {
         let path = dir.join("map.json");
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         map.save(&path).unwrap();
         assert!(!map.is_dirty());
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         assert!(!map.is_dirty());
-        map.apply_room_info(&mut at, &haven(1, "A renamed", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A renamed", json!({"north": 2})));
         assert!(map.is_dirty());
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1302,16 +1302,16 @@ mod tests {
     fn teleporting_joins_known_neighbours_or_starts_an_island() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"east": 2})));
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"west": 1})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"east": 2})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"west": 1})));
         // Recall to an unrelated room: a new island away from the rest.
-        map.apply_room_info(&mut at, &haven(50, "Far", json!({"north": 51})));
+        map.apply_room_info(&mut at, &room_info(50, "Far", json!({"north": 51})));
         assert_eq!(
             map.room(50).unwrap().position,
             Position { x: 6, y: 0, z: 0 }
         );
         // Portal into a room whose north exit leads to known room 2.
-        map.apply_room_info(&mut at, &haven(60, "Below B", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(60, "Below B", json!({"north": 2})));
         assert_eq!(
             map.room(60).unwrap().position,
             Position { x: 1, y: -1, z: 0 }
@@ -1322,12 +1322,12 @@ mod tests {
     fn clear_current_stops_false_links() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         at.clear();
         // After a reconnect we land in 2. We did not walk there from 1, so
         // 1's north exit must not place it; with no exits of its own to a
         // known room, it starts an island.
-        map.apply_room_info(&mut at, &haven(2, "B", json!({})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({})));
         assert_eq!(map.room(2).unwrap().position, Position { x: 5, y: 0, z: 0 });
     }
 
@@ -1335,7 +1335,7 @@ mod tests {
     fn notes() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({})));
         assert!(map.set_note(1, "veins spawn here"));
         assert!(!map.set_note(2, "unknown room"));
         assert_eq!(map.room(1).unwrap().note, "veins spawn here");
@@ -1355,7 +1355,7 @@ mod tests {
             (4, json!({"west": 1, "north": 5})),
             (5, json!({"south": 4, "north": 3})),
         ] {
-            map.apply_room_info(&mut at, &haven(num, "Room", exits));
+            map.apply_room_info(&mut at, &room_info(num, "Room", exits));
         }
         map
     }
@@ -1379,9 +1379,9 @@ mod tests {
     fn no_path_through_unvisited_rooms() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         // 2 was never visited, so 3 (reached by recall) is unreachable.
-        map.apply_room_info(&mut at, &haven(3, "C", json!({"south": 2})));
+        map.apply_room_info(&mut at, &room_info(3, "C", json!({"south": 2})));
         assert!(map.path(1, 3).is_none());
     }
 
@@ -1390,13 +1390,13 @@ mod tests {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
         // The gate north is closed, so the server leaves it out.
-        map.apply_room_info(&mut at, &haven(1, "Yard", json!({"east": 9})));
+        map.apply_room_info(&mut at, &room_info(1, "Yard", json!({"east": 9})));
         at.note_command("say hello");
         at.note_command("unl gate");
         at.note_command("open north");
         at.note_command("north");
         // Only the new room's exit back tells us the way.
-        map.apply_room_info(&mut at, &haven(2, "Garden", json!({"south": 1})));
+        map.apply_room_info(&mut at, &room_info(2, "Garden", json!({"south": 1})));
         let yard = map.room(1).unwrap();
         assert_eq!(yard.exits.get("north"), Some(&2), "exit learned");
         assert_eq!(yard.doors["north"], ["unl gate", "open north"]);
@@ -1405,7 +1405,10 @@ mod tests {
             ["unl gate", "open north", "north"]
         );
         // Walking back without door commands leaves no door on that exit.
-        map.apply_room_info(&mut at, &haven(1, "Yard", json!({"east": 9, "north": 2})));
+        map.apply_room_info(
+            &mut at,
+            &room_info(1, "Yard", json!({"east": 9, "north": 2})),
+        );
         assert!(map.room(2).unwrap().doors.is_empty());
     }
 
@@ -1414,12 +1417,12 @@ mod tests {
         // Sent in one burst: open north, north, open east, east.
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         for command in ["open north", "north", "open east", "east"] {
             at.note_command(command);
         }
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1, "east": 3})));
-        map.apply_room_info(&mut at, &haven(3, "C", json!({"west": 2})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1, "east": 3})));
+        map.apply_room_info(&mut at, &room_info(3, "C", json!({"west": 2})));
         assert_eq!(map.room(1).unwrap().doors["north"], ["open north"]);
         assert_eq!(map.room(2).unwrap().doors["east"], ["open east"]);
     }
@@ -1428,12 +1431,12 @@ mod tests {
     fn teleporting_drops_pending_door_commands() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
         at.note_command("open north");
-        map.apply_room_info(&mut at, &haven(50, "Temple", json!({})));
+        map.apply_room_info(&mut at, &room_info(50, "Temple", json!({})));
         assert!(map.room(1).unwrap().doors.is_empty());
         // Nothing left over for the next real step either.
-        map.apply_room_info(&mut at, &haven(51, "Steps", json!({"south": 50})));
+        map.apply_room_info(&mut at, &room_info(51, "Steps", json!({"south": 50})));
         assert!(map.room(50).unwrap().doors.is_empty());
     }
 
@@ -1495,20 +1498,23 @@ mod tests {
         // walked north to 2.
         let mut desktop = WorldMap::new();
         let mut at = Cursor::default();
-        desktop.apply_room_info(&mut at, &haven(50, "Start", json!({})));
-        desktop.apply_room_info(&mut at, &haven(1, "Square", json!({"north": 2})));
-        desktop.apply_room_info(&mut at, &haven(2, "Road", json!({"south": 1})));
+        desktop.apply_room_info(&mut at, &room_info(50, "Start", json!({})));
+        desktop.apply_room_info(&mut at, &room_info(1, "Square", json!({"north": 2})));
+        desktop.apply_room_info(&mut at, &room_info(2, "Road", json!({"south": 1})));
         assert_eq!(desktop.room(1).unwrap().position.x, 5);
 
         // Laptop: started at 1 (its origin), walked east through a door to
         // 3, then on to 4; and has an unconnected room 90.
         let mut laptop = WorldMap::new();
         let mut at = Cursor::default();
-        laptop.apply_room_info(&mut at, &haven(1, "Square", json!({"north": 2})));
+        laptop.apply_room_info(&mut at, &room_info(1, "Square", json!({"north": 2})));
         at.note_command("open east");
-        laptop.apply_room_info(&mut at, &haven(3, "Gate", json!({"west": 1, "east": 4})));
-        laptop.apply_room_info(&mut at, &haven(4, "Field", json!({"west": 3})));
-        laptop.apply_room_info(&mut at, &haven(90, "Far", json!({})));
+        laptop.apply_room_info(
+            &mut at,
+            &room_info(3, "Gate", json!({"west": 1, "east": 4})),
+        );
+        laptop.apply_room_info(&mut at, &room_info(4, "Field", json!({"west": 3})));
+        laptop.apply_room_info(&mut at, &room_info(90, "Far", json!({})));
         laptop.set_note(1, "fountain");
 
         let added = desktop.merge(&laptop);
@@ -1557,14 +1563,14 @@ mod tests {
         let mut map = WorldMap::new();
         assert!(map.add_folder("Geneva"));
         assert!(!map.add_folder(" geneva "), "already there");
-        map.save_location(route("", "Haven Lake"));
+        map.save_location(route("", "Moonlit Lake"));
         map.save_location(route("Chester", "Black Forest"));
         map.save_location(route("Geneva", "Black Forest"));
         assert_eq!(map.locations().len(), 2 + 1);
         assert_eq!(map.folders(), ["Geneva", "Chester"]);
         assert!(map.location("geneva/black forest").is_some());
         assert!(map.location("Chester/Black Forest").is_some());
-        assert!(map.location("haven lake").is_some());
+        assert!(map.location("moonlit lake").is_some());
 
         // An empty folder can go; one with routes cannot.
         assert!(map.add_folder("Venice"));
@@ -1573,19 +1579,19 @@ mod tests {
 
         // Filing unfiled routes moves them, leaving a mark for the old key.
         assert_eq!(map.file_unfiled("Chester"), 1);
-        assert!(map.location("haven lake").is_none());
-        assert!(map.location("chester/haven lake").is_some());
-        assert!(map.deleted_locations.contains_key("haven lake"));
+        assert!(map.location("moonlit lake").is_none());
+        assert!(map.location("chester/moonlit lake").is_some());
+        assert!(map.deleted_locations.contains_key("moonlit lake"));
         assert_eq!(map.file_unfiled("Chester"), 0);
 
         // Another computer still has the unfiled copy: it does not return,
         // and folders made there arrive here.
         let mut laptop = WorldMap::new();
-        laptop.save_location(route("", "Haven Lake"));
-        laptop.location_times.insert("haven lake".into(), 1);
+        laptop.save_location(route("", "Moonlit Lake"));
+        laptop.location_times.insert("moonlit lake".into(), 1);
         laptop.add_folder("Figueres");
         map.merge(&laptop);
-        assert!(map.location("haven lake").is_none());
+        assert!(map.location("moonlit lake").is_none());
         assert!(map.folders().contains(&"Figueres".to_string()));
     }
 
@@ -1656,18 +1662,18 @@ mod tests {
         // Alts in two tabs: one map, two cursors.
         let mut map = WorldMap::new();
         let (mut main, mut alt) = (Cursor::default(), Cursor::default());
-        map.apply_room_info(&mut main, &haven(1, "Square", json!({"north": 2})));
-        map.apply_room_info(&mut alt, &haven(50, "Temple", json!({"east": 51})));
+        map.apply_room_info(&mut main, &room_info(1, "Square", json!({"north": 2})));
+        map.apply_room_info(&mut alt, &room_info(50, "Temple", json!({"east": 51})));
         // The alt has a door command pending; the main walks north.
         alt.note_command("open east");
-        map.apply_room_info(&mut main, &haven(2, "Road", json!({"south": 1})));
+        map.apply_room_info(&mut main, &room_info(2, "Road", json!({"south": 1})));
         assert_eq!(map.current(&main).unwrap().id, 2);
         assert_eq!(map.current(&alt).unwrap().id, 50);
         // The main's step placed Road north of Square and took no door.
         assert_eq!(map.room(2).unwrap().position, Position { x: 0, y: 1, z: 0 });
         assert!(map.room(1).unwrap().doors.is_empty());
         // The alt's step uses the alt's own door command and position.
-        map.apply_room_info(&mut alt, &haven(51, "Gate", json!({"west": 50})));
+        map.apply_room_info(&mut alt, &room_info(51, "Gate", json!({"west": 50})));
         assert_eq!(map.room(50).unwrap().doors["east"], ["open east"]);
         assert_eq!(
             map.room(51).unwrap().position,
@@ -1692,16 +1698,16 @@ mod tests {
         map.save_location(route("Crypt", &["recall", "down"]));
 
         // Edit commands and rename; it keeps its place in the list.
-        assert!(map.update_location("lake", route("Haven Lake", &["recall", "s", "w"])));
-        assert_eq!(map.locations()[0].name, "Haven Lake");
+        assert!(map.update_location("lake", route("Moonlit Lake", &["recall", "s", "w"])));
+        assert_eq!(map.locations()[0].name, "Moonlit Lake");
         assert_eq!(map.locations()[0].commands, ["recall", "s", "w"]);
         assert!(map.location("Lake").is_none());
 
         // Renaming onto another route is refused; changing case is not.
-        assert!(map.location_key_taken("crypt", "Haven Lake"));
-        assert!(!map.location_key_taken("HAVEN LAKE", "Haven Lake"));
-        assert!(!map.update_location("Haven Lake", route("Crypt", &["north"])));
-        assert!(map.update_location("Haven Lake", route("HAVEN LAKE", &["north"])));
+        assert!(map.location_key_taken("crypt", "Moonlit Lake"));
+        assert!(!map.location_key_taken("MOONLIT LAKE", "Moonlit Lake"));
+        assert!(!map.update_location("Moonlit Lake", route("Crypt", &["north"])));
+        assert!(map.update_location("Moonlit Lake", route("MOONLIT LAKE", &["north"])));
         assert_eq!(map.locations().len(), 2);
 
         // Empty edits and missing originals are refused.
@@ -1714,13 +1720,13 @@ mod tests {
     fn recording_and_saving_locations() {
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(701, "Temple", json!({"south": 702})));
+        map.apply_room_info(&mut at, &room_info(701, "Temple", json!({"south": 702})));
         let mut recorder = RouteRecorder::start(map.current(&at).map(|room| room.id));
         for command in ["south", "  ", "unlock gate", "open south", "south "] {
             recorder.push(command);
         }
         assert_eq!(recorder.commands().len(), 4);
-        map.apply_room_info(&mut at, &haven(900, "Crypt entrance", json!({})));
+        map.apply_room_info(&mut at, &room_info(900, "Crypt entrance", json!({})));
         let route = recorder.finish(" Crypt ", map.current(&at).map(|room| room.id));
         assert_eq!(route.name, "Crypt");
         assert_eq!(route.from, Some(701));
@@ -1758,13 +1764,13 @@ mod tests {
     #[test]
     fn save_and_load_round_trip() {
         let dir = temp_dir("roundtrip");
-        let path = map_path(&dir, "Haven.Example.com", 6666);
-        assert_eq!(path.file_name().unwrap(), "haven.example.com_6666.json");
+        let path = map_path(&dir, "Mud.Example.com", 6666);
+        assert_eq!(path.file_name().unwrap(), "mud.example.com_6666.json");
 
         let mut map = WorldMap::new();
         let mut at = Cursor::default();
-        map.apply_room_info(&mut at, &haven(1, "A", json!({"north": 2})));
-        map.apply_room_info(&mut at, &haven(2, "B", json!({"south": 1})));
+        map.apply_room_info(&mut at, &room_info(1, "A", json!({"north": 2})));
+        map.apply_room_info(&mut at, &room_info(2, "B", json!({"south": 1})));
         map.set_note(2, "quest master");
         map.save_location(Location {
             name: "Up north".into(),
@@ -1818,7 +1824,7 @@ mod tests {
 
     /// A map with room `id` (no exits) at `x`, as a corrupt file could have.
     fn room_at(map: &mut WorldMap, id: RoomId, x: i32, exits: Value) {
-        map.apply_room_info(&mut Cursor::default(), &haven(id, "R", exits));
+        map.apply_room_info(&mut Cursor::default(), &room_info(id, "R", exits));
         map.rooms.get_mut(&id).unwrap().position.x = x;
     }
 
@@ -1851,7 +1857,7 @@ mod tests {
         // falls back to a new island, west because east is off the grid.
         map.apply_room_info(
             &mut Cursor::default(),
-            &haven(2, "Beyond", json!({"west": 1})),
+            &room_info(2, "Beyond", json!({"west": 1})),
         );
         assert_eq!(map.room(2).unwrap().position.x, i32::MAX - 5);
     }
@@ -1936,7 +1942,7 @@ mod tests {
         let dir = temp_dir("size-limit");
         let path = dir.join("s_1.json");
         let mut map = WorldMap::new();
-        map.apply_room_info(&mut Cursor::default(), &haven(1, "A", json!({})));
+        map.apply_room_info(&mut Cursor::default(), &room_info(1, "A", json!({})));
         map.save(&path).unwrap();
         let size = std::fs::metadata(&path).unwrap().len();
 
@@ -2005,7 +2011,7 @@ mod tests {
         let path = dir.join("s_1.json");
         let mut map = WorldMap::new();
         for id in 1..=200 {
-            map.apply_room_info(&mut Cursor::default(), &haven(id, "R", json!({})));
+            map.apply_room_info(&mut Cursor::default(), &room_info(id, "R", json!({})));
         }
         std::thread::scope(|scope| {
             for _ in 0..8 {

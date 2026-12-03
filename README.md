@@ -49,7 +49,7 @@ A cross-platform Rust Telnet/MUD client, starting with Windows and Linux.
   map per server, shared by tabs on it (alts)
 - Locations: record the commands of a walk (doors included), save it by
   name, edit it, and walk it again with one click; or import a whole MUD
-  directions help page (`(5-15) Haven Lake - 2s6e3n`) as locations
+  directions help page (`(5-15) Moonlit Lake - 2s6e3n`) as locations
 - Speedwalks: type `.2s6e3n` to walk south twice, east six times, north
   three times (`(open south)` sends a command on the way)
 - Map sync between your computers through a git repository (e.g. a

@@ -679,8 +679,8 @@ open = true
 size = [800.0, 1000.0]
 
 [[profiles]]
-name = "Haven"
-host = "havenmud.net"
+name = "Midgaard"
+host = "mud.example.com"
 port = 2000
 
 [[profiles]]
@@ -692,11 +692,11 @@ host = ""
         let loaded = Settings::load_from(&dir);
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         let mut settings = loaded.settings;
-        let haven = settings.layout(Some("Haven")).clone();
-        assert_eq!(haven.side_tabs.len(), 3);
-        assert!(haven.hidden_gauges.contains("WILLPOWER"));
-        assert_eq!(haven.gauge_colors["BLOODPOOL"], [140, 20, 50]);
-        assert!(haven.is_popped_out("Chat"));
+        let game = settings.layout(Some("Midgaard")).clone();
+        assert_eq!(game.side_tabs.len(), 3);
+        assert!(game.hidden_gauges.contains("WILLPOWER"));
+        assert_eq!(game.gauge_colors["BLOODPOOL"], [140, 20, 50]);
+        assert!(game.is_popped_out("Chat"));
         // A profile without a server, quick connect and unknown profiles
         // start clean.
         assert_eq!(*settings.layout(Some("New profile")), GameLayout::default());
@@ -716,7 +716,7 @@ host = ""
             .layout_mut(Some("New profile"))
             .side_tabs
             .insert("Map".into());
-        assert_eq!(settings.layout(Some("Haven")).side_tabs, haven.side_tabs);
+        assert_eq!(settings.layout(Some("Midgaard")).side_tabs, game.side_tabs);
         assert_eq!(*settings.layout(None), GameLayout::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -741,38 +741,38 @@ host = ""
     #[test]
     fn reset_windows_docks_every_profile_and_keeps_preferences() {
         let mut settings = Settings::default();
-        for name in ["Haven", "Other"] {
+        for name in ["Midgaard", "Other"] {
             settings.profiles.push(Profile {
                 name: name.into(),
                 ..Profile::default()
             });
         }
-        let haven = settings.layout_mut(Some("Haven"));
-        haven.set_popped_out("Chat", true);
-        haven.set_popped_out("Map", true);
-        haven.side_section_shares.insert("Map".into(), 0.6);
-        haven.gauge_colors.insert("HP".into(), [200, 0, 0]);
-        haven.hidden_gauges.insert("WILLPOWER".into());
+        let game = settings.layout_mut(Some("Midgaard"));
+        game.set_popped_out("Chat", true);
+        game.set_popped_out("Map", true);
+        game.side_section_shares.insert("Map".into(), 0.6);
+        game.gauge_colors.insert("HP".into(), [200, 0, 0]);
+        game.hidden_gauges.insert("WILLPOWER".into());
         settings
             .layout_mut(Some("Other"))
             .set_popped_out("Tells", true);
         settings.layout_mut(None).set_popped_out("Chat", true);
-        let tabs = settings.layout(Some("Haven")).side_tabs.clone();
+        let tabs = settings.layout(Some("Midgaard")).side_tabs.clone();
         assert_eq!(settings.saved_window_count(), 5);
 
         settings.reset_windows();
 
         assert_eq!(settings.saved_window_count(), 0);
-        for profile in [Some("Haven"), Some("Other"), None] {
+        for profile in [Some("Midgaard"), Some("Other"), None] {
             let layout = settings.layout(profile);
             assert!(layout.capture_windows.is_empty());
             assert!(layout.side_section_shares.is_empty());
         }
         // Preferences are not window places: they stay.
-        let haven = settings.layout(Some("Haven"));
-        assert_eq!(haven.gauge_colors["HP"], [200, 0, 0]);
-        assert!(haven.hidden_gauges.contains("WILLPOWER"));
-        assert_eq!(haven.side_tabs, tabs);
+        let game = settings.layout(Some("Midgaard"));
+        assert_eq!(game.gauge_colors["HP"], [200, 0, 0]);
+        assert!(game.hidden_gauges.contains("WILLPOWER"));
+        assert_eq!(game.side_tabs, tabs);
     }
 
     #[test]
@@ -793,23 +793,23 @@ host = ""
     fn docking_open_windows_after_a_crash() {
         let mut settings = Settings::default();
         settings.profiles.push(Profile {
-            name: "Haven".into(),
+            name: "Midgaard".into(),
             ..Profile::default()
         });
-        let haven = settings.layout_mut(Some("Haven"));
-        haven.set_popped_out("Chat", true);
-        haven.capture_windows.get_mut("Chat").unwrap().position = Some([4481.0, 778.0]);
-        haven.set_popped_out("Tells", true);
-        haven.set_popped_out("Tells", false);
-        haven.capture_windows.get_mut("Tells").unwrap().position = Some([10.0, 10.0]);
+        let game = settings.layout_mut(Some("Midgaard"));
+        game.set_popped_out("Chat", true);
+        game.capture_windows.get_mut("Chat").unwrap().position = Some([4481.0, 778.0]);
+        game.set_popped_out("Tells", true);
+        game.set_popped_out("Tells", false);
+        game.capture_windows.get_mut("Tells").unwrap().position = Some([10.0, 10.0]);
         settings.layout_mut(None).set_popped_out("Map", true);
 
         assert_eq!(settings.dock_open_windows(), 2);
-        let haven = settings.layout(Some("Haven"));
+        let game = settings.layout(Some("Midgaard"));
         // The open one is docked and its suspect place forgotten.
-        assert_eq!(haven.capture_windows["Chat"], PopoutWindow::default());
+        assert_eq!(game.capture_windows["Chat"], PopoutWindow::default());
         // One already docked kept its place.
-        assert_eq!(haven.capture_windows["Tells"].position, Some([10.0, 10.0]));
+        assert_eq!(game.capture_windows["Tells"].position, Some([10.0, 10.0]));
         assert!(!settings.layout(None).is_popped_out("Map"));
         // Nothing left to dock.
         assert_eq!(settings.dock_open_windows(), 0);

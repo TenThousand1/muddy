@@ -406,7 +406,7 @@ JSON, one file per `host:port`, saved on a delay and on disconnect/close.
 Saved routes ("Locations") live in the same file and store the commands
 the player actually sent, not a computed path.
 
-**Why:** Servers like HavenMUD send room numbers and exits but no
+**Why:** Some servers send room numbers and exits but no
 coordinates, so the client has to place rooms. Merging exits works around
 servers leaving closed doors out. Recording the real commands keeps door
 handling (`unlock`, `open`) exact without the mapper having to know each
@@ -431,7 +431,7 @@ stay in `[appearance]`. Settings from v0.5.10 migrate the shared layout to
 every profile with a server.
 
 **Why:** Status bars, channels and windows are specific to one game: a
-Chat window or a `BLOODPOOL` color from HavenMUD means nothing on another
+Chat window or a `BLOODPOOL` color from one MUD means nothing on another
 MUD. How text looks is the player's taste and should not change per game.
 
 **Cost:** Switching tabs between profiles closes one profile's pop-out

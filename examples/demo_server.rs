@@ -346,7 +346,7 @@ impl Conn {
             .iter()
             .map(|(direction, target)| format!("\"{direction}\":{target}"))
             .collect();
-        // Haven-style Room.Info: full direction names, terrain as
+        // ROM-style Room.Info: full direction names, terrain as
         // `environment`.
         self.gmcp(
             "Room.Info",

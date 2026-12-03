@@ -56,8 +56,8 @@ mod tests {
     #[test]
     fn accounts_name_the_server_and_character() {
         assert_eq!(
-            account(" HavenMud.net ", 2000, " Dranil "),
-            "havenmud.net:2000/dranil"
+            account(" Mud.Example.com ", 2000, " Hero "),
+            "mud.example.com:2000/hero"
         );
         assert_ne!(account("a.org", 23, "x"), account("a.org", 24, "x"));
     }
