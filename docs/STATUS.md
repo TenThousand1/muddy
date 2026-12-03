@@ -1,7 +1,7 @@
 # Muddy — Status Report
 
-**Date:** 2026-12-02
-**Current version:** `v0.5.19` (Phase 5 client features, mapper)
+**Date:** 2026-12-03
+**Current version:** `v0.5.20` (Phase 5 client features, mapper; installers)
 **Toolchain verified:** rustc 1.98.1 / cargo 1.98.1 on Windows 11; CI on
 Ubuntu and Windows
 
@@ -12,6 +12,20 @@ report for the starter project (`v0.1.0`). The project specification lives in
 ---
 
 ## Progress since baseline
+
+### Installers, smoother side panel dividers (`v0.5.20`)
+
+- **Installers:** `cargo deb` builds a `.deb` for Debian/Ubuntu (binary,
+  desktop entry and icon, so Muddy shows in the app launcher) and
+  `cargo wix` an `.msi` for Windows (Program Files, Start menu shortcut,
+  Add/Remove Programs icon). The icon is egui's default for now. The
+  window's app id is `muddy`, matching the desktop entry.
+- **Releases:** the Packages workflow builds both on every `v*` tag and
+  attaches them to the tag's GitHub release, creating it if needed.
+- **Side panel dividers:** sizes are saved only when a divider is let go
+  (saving every frame rebuilt every session's aliases and triggers), and
+  top/bottom side panels get dividers too, dragged left and right. Widths
+  are saved apart from heights; Reset all windows clears both.
 
 ### Pop-out windows recover from crashes, resizable side panel sections (`v0.5.19`)
 
@@ -623,7 +637,8 @@ return"); the command box keeps focus after Enter; Enter in Host/Port connects;
    (Discworld/Materia Magica); find an MSDP server to test against.
 2. Phase 6: Lua scripting (mlua) with trigger/alias/GMCP event hooks,
    timers and variables.
-3. Phase 7: release builds, installers/packages for Windows and Linux.
+3. Phase 7: release builds, installers/packages for Windows and Linux
+   (started in `v0.5.20`: `.deb` and `.msi` on tagged releases).
 
 ---
 
